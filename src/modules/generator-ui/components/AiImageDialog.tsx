@@ -22,6 +22,7 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { supabase } from '@/integrations/supabase/client'
 import { normalizeImageAspect } from '@/modules/generator-ui/lib/normalizeImageAspect'
+import { AI_IMAGE_COST_NOTE } from '@/modules/generator-ui/lib/generationCostNotes'
 import { proxiedVideoUrl } from '@/modules/generator-ui/lib/proxiedVideoUrl'
 
 import themeMinimalist from '@/assets/theme-previews/minimalist.jpg'
@@ -1387,6 +1388,7 @@ export default function AiImageDialog({
                 {error}
               </div>
             ) : null}
+            <p className="text-[11px] leading-snug text-muted-foreground">{AI_IMAGE_COST_NOTE}</p>
             <div className="flex justify-end gap-2">
               <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={isLoading}>
                 Cancel
