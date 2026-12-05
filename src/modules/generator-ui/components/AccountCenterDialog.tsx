@@ -316,6 +316,9 @@ export function AccountCenterDialog({ open, onOpenChange }: AccountCenterDialogP
                   <div className="mt-1 text-[10px] text-muted-foreground">
                     Estimates. Limited by daily quota and wallet balance.
                   </div>
+                  <div className="mt-1 text-[10px] text-muted-foreground">
+                    Need more credits? Credits are added by an admin — there is no self-serve top-up in the app.
+                  </div>
                 </div>
               </section>
 
