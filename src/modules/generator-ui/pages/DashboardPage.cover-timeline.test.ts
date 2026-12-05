@@ -15,10 +15,12 @@ function section(startMarker: string, endMarker: string): string {
 }
 
 describe('Dashboard cover lifecycle and soundtrack contract', () => {
-  it('moves the cover into a reopened draft instead of orphaning it on the removed final id', () => {
+  it('copies the cover into the reopened draft and keeps it on the final (duplicate-to-edit, Audit #8)', () => {
     const reopen = section('function reopenFinalAsDraft', 'const restoreDraftAudio')
-    expect(reopen).toContain('moveCoverBetweenScopes(prev, finalId, draftId)')
-    expect(reopen).toContain('moveCoverDurationBetweenScopes(prev, finalId, draftId)')
+    expect(reopen).toContain('copyCoverBetweenScopes(prev, finalId, draftId)')
+    expect(reopen).toContain('copyCoverDurationBetweenScopes(prev, finalId, draftId)')
+    // The final film itself is never removed by reopening.
+    expect(reopen).not.toContain('setMergedEntries')
   })
 
   it('moves the draft cover onto the Final Film lifecycle id before resetting the workspace', () => {
