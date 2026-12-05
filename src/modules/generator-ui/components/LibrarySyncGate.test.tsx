@@ -11,6 +11,7 @@ import type {
 const mocks = vi.hoisted(() => ({
   userId: "user-1" as string | null,
   hydrate: vi.fn(),
+  resetCache: vi.fn(),
   resolveLocal: vi.fn(),
   resolveServer: vi.fn(),
   hasCache: vi.fn(),
@@ -31,6 +32,7 @@ vi.mock("@/modules/generator-ui/lib/libraryState", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/modules/generator-ui/lib/libraryState")>()),
   hasUsableLocalLibraryCache: (...args: unknown[]) => mocks.hasCache(...args),
   hydrateLibraryFromServer: (...args: unknown[]) => mocks.hydrate(...args),
+  resetLocalLibraryCache: (...args: unknown[]) => mocks.resetCache(...args),
   resolveLibraryConflictWithLocal: (...args: unknown[]) => mocks.resolveLocal(...args),
   resolveLibraryConflictWithServer: (...args: unknown[]) => mocks.resolveServer(...args),
   startLibrarySync: (...args: unknown[]) => mocks.startSync(...args),
@@ -44,6 +46,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   mocks.userId = "user-1";
   mocks.hydrate.mockReset();
+  mocks.resetCache.mockReset().mockReturnValue(true);
   mocks.resolveLocal.mockReset().mockResolvedValue(ok);
   mocks.resolveServer.mockReset().mockResolvedValue(ok);
   mocks.hasCache.mockReset().mockReturnValue(false);
@@ -137,6 +140,42 @@ describe("LibrarySyncGate", () => {
     expect(screen.getByText("Dashboard")).toBeInTheDocument();
     expect(mocks.hydrate).toHaveBeenCalledTimes(4);
     expect(mocks.startSync).toHaveBeenCalledTimes(1);
+  });
+
+  it("resets only this device's cache and reloads after an explicit confirmation", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    mocks.hydrate.mockResolvedValue(failed);
+    render(<LibrarySyncGate><div>Dashboard</div></LibrarySyncGate>);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(screen.getByRole("alert")).toHaveTextContent("Library unavailable");
+
+    mocks.hydrate.mockResolvedValue(ok);
+    fireEvent.click(screen.getByRole("button", { name: "Reset this device's cache and reload" }));
+    await act(async () => {});
+
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("server copy is kept"));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("will be discarded"));
+    expect(mocks.resetCache).toHaveBeenCalledTimes(1);
+    expect(mocks.resetCache).toHaveBeenCalledWith("user-1");
+    expect(screen.getByText("Dashboard")).toBeInTheDocument();
+    expect(mocks.startSync).toHaveBeenCalledTimes(1);
+    confirm.mockRestore();
+  });
+
+  it("does not reset the cache when the confirmation is declined", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    mocks.hydrate.mockResolvedValue(failed);
+    render(<LibrarySyncGate><div>Dashboard</div></LibrarySyncGate>);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    fireEvent.click(screen.getByRole("button", { name: "Reset this device's cache and reload" }));
+    await act(async () => {});
+
+    expect(mocks.resetCache).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent("Library unavailable");
+    expect(screen.queryByText("Dashboard")).not.toBeInTheDocument();
+    confirm.mockRestore();
   });
 
   it("makes an old user hydration ineffective after a user change", async () => {

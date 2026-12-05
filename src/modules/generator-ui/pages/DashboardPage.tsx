@@ -163,6 +163,7 @@ import {
 } from '@/modules/generator-ui/lib/productAdHandoff'
 import ClipTrimmerDialog from '@/modules/generator-ui/components/ClipTrimmerDialog'
 import { AccountCenterDialog } from '@/modules/generator-ui/components/AccountCenterDialog'
+import { CreditBalanceChip } from '@/modules/generator-ui/components/CreditBalanceChip'
 import { initialsForName } from '@/modules/generator-ui/lib/initials'
 import { ThemeSwitcher } from '@/modules/generator-ui/components/ThemeSwitcher'
 import VideoToVideoDialog from '@/modules/generator-ui/components/VideoToVideoDialog'
@@ -10787,6 +10788,7 @@ export default function DashboardPage() {
 
 
       <div ref={previewHeaderRef} className="fixed left-1/2 top-[3.25rem] z-50 flex max-w-[calc(100vw-1rem)] -translate-x-1/2 items-center gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:top-5">
+      <CreditBalanceChip onOpenAccountCenter={() => setIsAccountCenterOpen(true)} />
       {(() => {
         const hasReadyClips = playableSequenceClips.length > 0 && !isAutoFilming
         return (
