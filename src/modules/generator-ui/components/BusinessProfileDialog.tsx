@@ -36,31 +36,46 @@ export function BusinessProfileDialog({ open, onOpenChange, userId, onSaved }: B
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [loadAttempt, setLoadAttempt] = useState(0)
 
   useEffect(() => {
     let cancelled = false
     if (open && userId) {
       setLoading(true)
+      setLoadError(null)
       supabase
         .from('generator_business_profiles')
         .select('business_info, narration_instructions, contact_website, contact_phone, contact_address, contact_logo_url')
         .eq('user_id', userId)
         .maybeSingle()
-        .then(({ data }) => {
-          if (cancelled) return
-          setBusinessInfo(data?.business_info ?? '')
-          setNarrationInstructions((data as { narration_instructions?: string | null })?.narration_instructions ?? '')
-          setContactWebsite(data?.contact_website ?? '')
-          setContactPhone(data?.contact_phone ?? '')
-          setContactAddress(data?.contact_address ?? '')
-          setContactLogo((data as { contact_logo_url?: string | null })?.contact_logo_url ?? '')
-          setLoading(false)
-        })
+        .then(
+          ({ data, error: loadErr }) => {
+            if (cancelled) return
+            if (loadErr) {
+              setLoadError(loadErr.message ?? 'Failed to load your business profile.')
+              setLoading(false)
+              return
+            }
+            setBusinessInfo(data?.business_info ?? '')
+            setNarrationInstructions((data as { narration_instructions?: string | null })?.narration_instructions ?? '')
+            setContactWebsite(data?.contact_website ?? '')
+            setContactPhone(data?.contact_phone ?? '')
+            setContactAddress(data?.contact_address ?? '')
+            setContactLogo((data as { contact_logo_url?: string | null })?.contact_logo_url ?? '')
+            setLoading(false)
+          },
+          (e: unknown) => {
+            if (cancelled) return
+            setLoadError((e as Error)?.message ?? 'Failed to load your business profile.')
+            setLoading(false)
+          },
+        )
     }
     return () => {
       cancelled = true
     }
-  }, [open, userId])
+  }, [open, userId, loadAttempt])
 
   function onContactLogoFile(file: File | null | undefined) {
     if (!file || !file.type.startsWith('image/')) return
@@ -225,6 +240,20 @@ export function BusinessProfileDialog({ open, onOpenChange, userId, onSaved }: B
           </div>
 
           {error ? <p className="text-xs text-rose-300">{error}</p> : null}
+
+          {loadError ? (
+            <div className="flex items-center gap-3">
+              <p className="text-xs text-rose-300">{loadError}</p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setLoadAttempt((attempt) => attempt + 1)}
+              >
+                Retry
+              </Button>
+            </div>
+          ) : null}
         </div>
 
         <div className="flex justify-end">
