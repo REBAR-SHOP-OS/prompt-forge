@@ -337,6 +337,8 @@ type UploadedFile = {
 
 export type UserImageItem = {
   id: string
+  /** Owner; differs from the viewer for shared (read-only) items. */
+  user_id?: string
   storage_path: string
   created_at: string
   still_duration_seconds: number
@@ -356,7 +358,7 @@ type ProductFolderTarget = {
   storageFolderId: string | null
 }
 
-const USER_IMAGE_ROW_SELECT = 'id, storage_path, created_at, still_duration_seconds, width, height, category, title, description, draft_group_id'
+const USER_IMAGE_ROW_SELECT = 'id, user_id, storage_path, created_at, still_duration_seconds, width, height, category, title, description, draft_group_id'
 
 type UnifiedClip =
   | { kind: 'video'; id: string; createdAt: string; job: JobDetail }
@@ -364,6 +366,8 @@ type UnifiedClip =
 
 type UserAudioItem = {
   id: string
+  /** Owner; differs from the viewer for shared (read-only) items. */
+  user_id?: string
   storage_path: string
   kind: 'music' | 'voiceover'
   name: string | null
@@ -1360,7 +1364,7 @@ export default function DashboardPage() {
     }
   }
   const handleDeleteUserAudio = async (item: UserAudioItem) => {
-    if (!userId) return
+    if (!userId || refuseIfShared(item.id)) return
     setArchiveAudio((curr) => curr.filter((a) => a.id !== item.id))
     try {
       await supabase
@@ -1584,7 +1588,6 @@ export default function DashboardPage() {
       const { data, error } = await supabase
         .from('product_folders')
         .select('storage_folder_id, name')
-        .eq('user_id', userId)
         .order('created_at', { ascending: false })
       if (error) throw error
       setProductFolders(
@@ -1609,7 +1612,8 @@ export default function DashboardPage() {
         supabase
           .from('generator_user_images')
           .select(USER_IMAGE_ROW_SELECT)
-          .eq('user_id', userId)
+          // Company-wide catalog: every signed-in user sees every product
+          // (RLS allows reads); edits stay owner-only via refuseIfShared.
           .eq('category', 'product')
           .is('deleted_at', null)
           .order('created_at', { ascending: false }),
@@ -1619,6 +1623,9 @@ export default function DashboardPage() {
       if (error) throw error
 
       const signedProducts = await signUserImageRows(((data ?? []) as UserImageItem[]))
+      for (const product of signedProducts) {
+        if (product.user_id && product.user_id !== userId) sharedItemIdsRef.current.add(product.id)
+      }
       setArchiveProductImages((prev) => mergeUserImageRows(prev, signedProducts))
       setProductDescDraft((prev) => {
         let changed = false
@@ -1655,25 +1662,54 @@ export default function DashboardPage() {
     }
   }, [userId, loadProductFolders])
 
+  // Library sharing: owners who shared their library with this user (read-only).
+  // Ids of items the viewer does not own are tracked so edit/delete is refused.
+  const visibleOwnerIdsRef = useRef<{ userId: string; ids: string[] } | null>(null)
+  const sharedItemIdsRef = useRef<Set<string>>(new Set())
+  const loadVisibleOwnerIds = async (forceRefresh = false): Promise<string[]> => {
+    if (!userId) return []
+    if (!forceRefresh && visibleOwnerIdsRef.current?.userId === userId) return visibleOwnerIdsRef.current.ids
+    const { data, error } = await supabase.rpc('visible_owner_ids')
+    if (error) {
+      // Never cache a failed lookup: pinning the self-only fallback for the
+      // whole dashboard session would hide new shares until a remount. Fall
+      // back to the last good result for this call only, if one exists.
+      console.warn('[library-share] owner lookup failed, showing own items only', error)
+      return visibleOwnerIdsRef.current?.userId === userId ? visibleOwnerIdsRef.current.ids : [userId]
+    }
+    const ids = new Set<string>([userId])
+    if (Array.isArray(data)) for (const id of data) if (typeof id === 'string' && id) ids.add(id)
+    visibleOwnerIdsRef.current = { userId, ids: [...ids] }
+    return visibleOwnerIdsRef.current.ids
+  }
+  const refuseIfShared = (id: string): boolean => {
+    if (!sharedItemIdsRef.current.has(id)) return false
+    if (typeof window !== 'undefined') window.alert('This item was shared with you as read-only. Only its owner can change or delete it.')
+    return true
+  }
+
   const loadArchive = async () => {
     setArchiveLoading(true)
     try {
       const [jobs, videos, imagesRes, audioRes] = await Promise.all([
-        jobOrchestratorGateway.listMyJobs(200).catch(() => [] as JobSummary[]),
-        videoLibraryGateway.listMyVideos(200).catch(() => [] as VideoSummary[]),
+        jobOrchestratorGateway.listMyJobs(200, true).catch(() => [] as JobSummary[]),
+        videoLibraryGateway.listMyVideos(200, true).catch(() => [] as VideoSummary[]),
         userId
           ? supabase
               .from('generator_user_images')
               .select(USER_IMAGE_ROW_SELECT)
-              .eq('user_id', userId)
+              // Archive refresh re-resolves the visible owners so shares
+              // granted since the last load appear without a remount; the
+              // audio query below reuses this refresh's result.
+              .in('user_id', await loadVisibleOwnerIds(true))
               .is('deleted_at', null)
               .order('created_at', { ascending: false })
           : Promise.resolve({ data: [] as UserImageItem[] }),
         userId
           ? supabase
               .from('generator_user_audio')
-              .select('id, storage_path, kind, name, duration_seconds, created_at')
-              .eq('user_id', userId)
+              .select('id, user_id, storage_path, kind, name, duration_seconds, created_at')
+              .in('user_id', await loadVisibleOwnerIds())
               .is('deleted_at', null)
               .order('created_at', { ascending: false })
           : Promise.resolve({ data: [] as UserAudioItem[] }),
@@ -1700,6 +1736,14 @@ export default function DashboardPage() {
         }),
       )
       setArchiveAudio(withUrls)
+      const shared = new Set<string>()
+      const notMine = (owner?: string) => !!owner && owner !== userId
+      for (const j of jobs) if (notMine(j.user_id)) shared.add(j.id)
+      for (const v of videos) if (notMine(v.user_id)) { shared.add(v.id); shared.add(v.job_id) }
+      for (const i of allImages) if (notMine(i.user_id)) shared.add(i.id)
+      for (const a of audioRows) if (notMine(a.user_id)) shared.add(a.id)
+      for (const id of sharedItemIdsRef.current) shared.add(id)
+      sharedItemIdsRef.current = shared
     } finally {
       setArchiveLoading(false)
     }
@@ -1707,6 +1751,7 @@ export default function DashboardPage() {
   const [deletingArchiveId, setDeletingArchiveId] = useState<string | null>(null)
   const [playerFilm, setPlayerFilm] = useState<{ jobId: string; storagePath: string; poster: string | null; title: string } | null>(null)
   const handleDeleteArchiveJob = async (jobId: string) => {
+    if (refuseIfShared(jobId)) return
     setDeletingArchiveId(jobId)
     try {
       await jobOrchestratorGateway.deleteJob(jobId)
@@ -3636,6 +3681,7 @@ export default function DashboardPage() {
   }
 
   async function deleteCardConfirmed(jobId: string) {
+    if (refuseIfShared(jobId)) return
 
     // Draft project card: permanently delete the underlying clips/images
     // server-side, then drop the local snapshot, and tombstone the ids so
@@ -5490,7 +5536,12 @@ export default function DashboardPage() {
         }
         const key = norm(file.name)
         const targets = byName.get(key)
-        if (!targets || targets.length === 0) {
+        // Captions are an owner action: shared (read-only) photos must never
+        // be caption targets. The owner-filtered DB update below would change
+        // no shared rows, but the local sync would still rewrite their
+        // descriptions and report success — filter to owned photos first.
+        const ownedTargets = (targets ?? []).filter((t) => !t.user_id || t.user_id === userId)
+        if (ownedTargets.length === 0) {
           unmatched.push(file.name)
           continue
         }
@@ -5506,7 +5557,7 @@ export default function DashboardPage() {
           continue
         }
         try {
-          const targetIds = targets.map((t) => t.id)
+          const targetIds = ownedTargets.map((t) => t.id)
           const { error } = await supabase
             .from('generator_user_images')
             .update({ description: text })
@@ -5553,7 +5604,7 @@ export default function DashboardPage() {
   }
 
   const renameProductPhoto = async (imageId: string) => {
-    if (!userId) return
+    if (!userId || refuseIfShared(imageId)) return
     const nextTitle = renameProductValue.trim().slice(0, 100) || null
     try {
       const { error } = await supabase
@@ -5587,7 +5638,7 @@ export default function DashboardPage() {
 
   // Persist the per-image AI description. Called on blur so typing stays smooth.
   const saveProductDescription = async (imageId: string) => {
-    if (!userId) return
+    if (!userId || refuseIfShared(imageId)) return
     const draft = productDescDraft[imageId]
     if (draft === undefined) return
     const current = archiveProductImages.find((i) => i.id === imageId)?.description ?? ''
@@ -5613,6 +5664,7 @@ export default function DashboardPage() {
   }
 
   const handleDeleteUserImage = async (imageId: string) => {
+    if (refuseIfShared(imageId)) return
     unmarkActiveImages([imageId])
     if (!userId) return
     const prev = userImages
