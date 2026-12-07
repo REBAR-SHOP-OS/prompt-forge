@@ -2,6 +2,8 @@ import { sanitizeProductName } from './makeFilmWizard'
 
 export interface ProductPhotoGroupItem {
   id: string
+  /** Owner of the photo; differs from the viewer for shared (read-only) items. */
+  user_id?: string | null
   title?: string | null
   storagePath?: string | null
   storage_path?: string | null
@@ -60,6 +62,12 @@ export function productPhotoStoragePath(
  * legacy numbered uploads such as "Rebar Stirrup 001" and "Rebar Stirrup 008"
  * as different views of one product. Untitled legacy rows stay separate so
  * unrelated uploads are never merged just because both lack a name.
+ *
+ * Legacy title grouping is scoped by owner: a library shared with the viewer
+ * can carry another owner's legacy product with the same sanitized title, and
+ * the two must never merge into one identity. (Folder groups need no owner
+ * segment — the folder id is read from the owner's own storage path.) Photos
+ * whose owner is unknown keep the historical unscoped key.
  */
 export function groupProductPhotos<T extends ProductPhotoGroupItem>(photos: readonly T[]): ProductPhotoGroup<T>[] {
   const groups = new Map<string, ProductPhotoGroup<T>>()
@@ -68,7 +76,9 @@ export function groupProductPhotos<T extends ProductPhotoGroupItem>(photos: read
     const rawTitle = photo.title?.trim() ?? ''
     const folderId = storedProductFolderId(photo)
     const name = folderId ? normalizeProductFolderName(rawTitle) || 'Selected Product' : sanitizeProductName(rawTitle)
-    const key = folderId ? `folder:${folderId}` : rawTitle ? productGroupKey(name) : `untitled:${photo.id}`
+    const ownerId = photo.user_id?.trim() ?? ''
+    const legacyKey = ownerId ? `owner:${ownerId}:${productGroupKey(name)}` : productGroupKey(name)
+    const key = folderId ? `folder:${folderId}` : rawTitle ? legacyKey : `untitled:${photo.id}`
     const current = groups.get(key)
 
     if (current) {

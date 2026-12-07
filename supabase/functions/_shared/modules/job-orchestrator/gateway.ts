@@ -19,6 +19,8 @@ import { logError, logInfo, writeApiRequestLog } from "../../core/observability.
 import { writeAuditLog } from "../../core/audit.ts";
 import { rateLimit } from "../../core/ratelimit.ts";
 import { parseOwnedStorageRef } from "../../core/owned-storage.ts";
+import { authorizeReferences, rlsSharedAssetLookup } from "../../core/reference-auth.ts";
+import { createReferenceSession } from "../../core/reference-fetch.ts";
 import { jobService } from "./service.ts";
 import { aiGateway } from "../external-api-adapter/service.ts";
 import type { ProviderKey } from "../external-api-adapter/contract.ts";
@@ -182,21 +184,51 @@ function isAllowedFrameUrl(url: string, userId: string): boolean {
 // storage origin under the caller's own user folder, or an explicitly allowlisted
 // public host. Prevents SSRF to arbitrary URLs while accepting signed/public
 // object URLs for the user's character assets.
-function isAllowedReferenceUrl(url: string, userId: string): boolean {
-  let parsed: URL;
+// Authorizes every reference for the caller (own folder, exact RLS-visible
+// generator_user_images row incl. library shares, or allowlisted host).
+// Used at job creation AND again right before every provider start/retry so a
+// revoked share can never reach a paid render.
+async function authorizeJobReferences(userId: string, authHeader: string, urls: readonly string[]): Promise<boolean> {
+  if (urls.length === 0) return true;
+  const { allOk } = await authorizeReferences(urls, {
+    userId,
+    ownStorageOrigin: SUPABASE_STORAGE_ORIGIN,
+    extraHosts: EXTRA_PUBLIC_FRAME_HOSTS,
+    lookup: rlsSharedAssetLookup(getUserScopedClient(authHeader)),
+  });
+  return allOk;
+}
+
+export async function loadCallerReferenceImages(
+  userId: string,
+  authHeader: string,
+  urls: readonly string[],
+): Promise<{ images: Array<{ mimeType: string; data: string }>; revalidate: () => Promise<void> } | null> {
+  if (urls.length === 0) return null;
+  const session = createReferenceSession(
+    urls.map((url) => ({ url })),
+    {
+      userId,
+      ownStorageOrigin: SUPABASE_STORAGE_ORIGIN,
+      extraHosts: EXTRA_PUBLIC_FRAME_HOSTS,
+      lookup: rlsSharedAssetLookup(getUserScopedClient(authHeader)),
+    },
+    { ownStorageOrigin: SUPABASE_STORAGE_ORIGIN, authHeader, anonKey: getEnv("SUPABASE_ANON_KEY") },
+  );
   try {
-    parsed = new URL(url);
-  } catch {
-    return false;
+    await session.prepare();
+    // A share revoked while a LATER reference was downloading must not leave
+    // earlier bytes usable: re-check every reference once all are downloaded.
+    await session.revalidate();
+  } catch (e) {
+    throw new Error(`Reference image access could not be validated for this user (${(e as Error).message})`);
   }
-  if (parsed.protocol !== "https:") return false;
-  if (parsed.origin === SUPABASE_STORAGE_ORIGIN) {
-    // Accept any of the caller's own object URLs (public or signed) that are
-    // scoped to their user folder.
-    return parsed.pathname.startsWith("/storage/v1/object/") &&
-      parsed.pathname.includes(`/${userId}/`);
-  }
-  return EXTRA_PUBLIC_FRAME_HOSTS.includes(parsed.hostname.toLowerCase());
+  const images = urls.map((url) => {
+    const m = /^data:([^;]+);base64,(.*)$/.exec(session.dataUrl(url));
+    if (!m) throw new Error("Reference image access could not be validated for this user");
+    return { mimeType: m[1], data: m[2] };
+  });
+  return { images, revalidate: () => session.revalidate() };
 }
 
 // Estimate render progress when the provider hasn't reported one yet.
@@ -315,6 +347,8 @@ type EdgeRuntimeGlobal = typeof globalThis & {
 
 interface BackgroundStartParams {
   userId: string;
+  /** Caller's bearer header, used to revalidate references under RLS. */
+  authHeader: string;
   jobId: string;
   requestId: string;
   providerKey: ProviderKey;
@@ -375,11 +409,21 @@ async function startProviderGenerationInBackground(
       model: params.resolvedModel,
     });
 
+    // Re-authorize AND download every required reference with the caller's
+    // own storage permissions immediately before the paid provider start (and
+    // every redispatch). Revocation since job creation, a missing/expired
+    // object, a network failure or a bad image all throw here -> failJob with
+    // refund below, and the provider is never called.
+    const callerRefs = await loadCallerReferenceImages(params.userId, params.authHeader, params.referenceImageUrls);
+
     const gen = await aiGateway.startGeneration(params.providerKey, params.resolvedModel, {
       prompt: params.prompt,
       firstFrameUrl: params.firstFrameUrl,
       lastFrameUrl: params.lastFrameUrl,
       referenceImageUrls: params.referenceImageUrls.length > 0 ? params.referenceImageUrls : null,
+      referenceImages: callerRefs?.images ?? null,
+      // Adapter calls this right before each paid start request.
+      revalidateReferences: callerRefs?.revalidate ?? null,
       durationSeconds: params.durationSeconds,
       aspectRatio: params.aspectRatio,
     });
@@ -567,7 +611,7 @@ export const jobOrchestratorGateway = {
         case "listMyJobs": {
           const limitParam = Number(new URL(req.url).searchParams.get("limit"));
           const limit = Number.isFinite(limitParam) && limitParam > 0 ? Math.min(500, Math.floor(limitParam)) : undefined;
-          const items = await jobService.listMyJobs(auth.userId, userClient, limit);
+          const items = await jobService.listMyJobs(auth.userId, userClient, limit, new URL(req.url).searchParams.get("shared") === "1");
           await writeApiRequestLog(svc, { ...ctx, userId: auth.userId, statusCode: 200, latencyMs: Date.now() - ctx.startedAt });
           return jsonResponse({ items, requestId: ctx.requestId });
         }
@@ -595,10 +639,25 @@ export const jobOrchestratorGateway = {
             detail.provider_key
           ) {
             try {
+              const pollReferenceUrls = detail.reference_image_urls ?? [];
               const poll = await aiGateway.pollGeneration(
                 detail.provider_key as ProviderKey,
                 detail.provider_job_id,
-                { client: svc, userId: auth.userId },
+                {
+                  client: svc,
+                  userId: auth.userId,
+                  // A poll can trigger a PAID Veo extension start. Carry the
+                  // caller-scoped reference authorization into polling so a
+                  // share revoked while phase 1 renders is re-checked (under
+                  // this caller's RLS) immediately before that submission.
+                  revalidateReferences: pollReferenceUrls.length > 0
+                    ? async () => {
+                      if (!(await authorizeJobReferences(auth.userId, auth.authHeader, pollReferenceUrls))) {
+                        throw new Error("Reference image access changed");
+                      }
+                    }
+                    : null,
+                },
               );
               logInfo("inline poll result", {
                 jobId: detail.id,
@@ -696,6 +755,7 @@ export const jobOrchestratorGateway = {
                 );
                 providerStartRedispatched = await dispatchProviderStartIfClaimed(svc, {
                   userId: auth.userId,
+                  authHeader: auth.authHeader,
                   jobId: detail.id,
                   requestId: ctx.requestId,
                   providerKey: redispatchRoute.providerKey,
@@ -850,9 +910,14 @@ export const jobOrchestratorGateway = {
           // Persistent character/reference image(s). Filtered to the caller's own
           // assets; any URL that fails the safety check is dropped (non-fatal) so
           // generation still proceeds with the frame-based continuation.
-          const referenceImageUrls = (parsed.data.referenceImageUrls ?? []).filter((u) =>
-            isAllowedReferenceUrl(u, auth.userId)
-          );
+          // Required references are never silently dropped: any reference the
+          // caller cannot access fails the request BEFORE a job is created or
+          // credits are debited.
+          const referenceImageUrls = parsed.data.referenceImageUrls ?? [];
+          if (!(await authorizeJobReferences(auth.userId, auth.authHeader, referenceImageUrls))) {
+            await writeApiRequestLog(svc, { ...ctx, userId: auth.userId, statusCode: 400, latencyMs: Date.now() - ctx.startedAt, errorCode: "REFERENCE_NOT_AUTHORIZED" });
+            return errorResponse("REFERENCE_NOT_AUTHORIZED", "One or more reference images could not be validated. Re-select the product/character and try again.", 400, ctx.requestId);
+          }
 
           // Image-to-video accepts one or both frames; text-to-video provides
           // neither. No additional cross-frame validation needed here.
@@ -950,6 +1015,7 @@ export const jobOrchestratorGateway = {
           }
           const providerStartParams = {
             userId: auth.userId,
+            authHeader: auth.authHeader,
             jobId,
             requestId: ctx.requestId,
             providerKey: route.providerKey,

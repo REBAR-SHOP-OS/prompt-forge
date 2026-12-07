@@ -20,6 +20,18 @@ export interface GenerationStartInput {
    * that support reference-guided generation (Veo 3.1); ignored otherwise.
    */
   referenceImageUrls?: string[] | null;
+  /**
+   * Reference images already authorized and downloaded with the CALLER's
+   * storage permissions (aligned 1:1 with referenceImageUrls). Providers that
+   * inline references must use these and never re-fetch the URLs themselves.
+   */
+  referenceImages?: Array<{ mimeType: string; data: string }> | null;
+  /**
+   * Re-checks caller access to every reference. Called by the adapter
+   * immediately before each paid provider start request (after all frame and
+   * reference downloads); throwing aborts the start with no provider call.
+   */
+  revalidateReferences?: (() => Promise<void>) | null;
   /** Requested clip length in seconds (5, 10, or 15). Defaults to 5. */
   durationSeconds?: 5 | 10 | 15 | null;
   /** Requested output aspect ratio. Defaults to 16:9. */
@@ -108,10 +120,20 @@ export interface AiGateway {
   /**
    * Poll an in-flight generation by providerJobId. Used by the orchestrator
    * to surface terminal states without coupling to provider-specific logic.
+   *
+   * `ctx.revalidateReferences` carries caller-scoped reference authorization
+   * into polling: a poll can itself trigger a PAID provider start (the Veo
+   * extension submission), and that start must re-check the caller's access
+   * immediately beforehand, exactly like the initial start. Throwing aborts
+   * the paid start with no provider call.
    */
   pollGeneration(
     providerKey: ProviderKey,
     providerJobId: string,
-    ctx?: { client: SupabaseClient; userId: string },
+    ctx?: {
+      client: SupabaseClient;
+      userId: string;
+      revalidateReferences?: (() => Promise<void>) | null;
+    },
   ): Promise<GenerationPollResult>;
 }

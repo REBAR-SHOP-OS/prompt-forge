@@ -33,6 +33,19 @@ describe('groupProductPhotos', () => {
     ])
   })
 
+  it('keeps legacy products from different owners in separate groups', () => {
+    const groups = groupProductPhotos([
+      { id: 'mine', title: 'Rebar Stirrup 001', user_id: 'user-1' },
+      { id: 'theirs', title: 'Rebar Stirrup 002', user_id: 'user-2' },
+      { id: 'mine-2', title: 'Rebar Stirrup 003', user_id: 'user-1' },
+    ])
+
+    expect(groups.map((group) => [group.id, group.photos.map((photo) => photo.id)])).toEqual([
+      ['owner:user-1:rebar stirrup', ['mine', 'mine-2']],
+      ['owner:user-2:rebar stirrup', ['theirs']],
+    ])
+  })
+
   it('preserves meaningful product numbers and keeps untitled uploads separate', () => {
     const groups = groupProductPhotos([
       { id: 'a', title: 'Rebar #4' },
