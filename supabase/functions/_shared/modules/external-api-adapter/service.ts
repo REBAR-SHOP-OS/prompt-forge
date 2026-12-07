@@ -15,6 +15,19 @@ import type {
 import { getEnv } from "../../core/env.ts";
 import { logError, logInfo } from "../../core/observability.ts";
 import { assertSupportedCloudModel, computeUsd } from "./model-policy.ts";
+import {
+  buildVeoReferenceImages,
+  guardedProviderStart as guardStart,
+  ReferenceStartBlockedError,
+  runGuardedCreateAttempts,
+} from "./reference-guards.ts";
+
+const guardedProviderStart = (
+  input: Pick<GenerationStartInput, "referenceImageUrls" | "revalidateReferences">,
+  url: string,
+  init: RequestInit,
+  doFetch: (url: string, init: RequestInit) => Promise<Response> = providerStartFetch,
+) => guardStart(input, url, init, doFetch);
 
 /** Map the public model alias to a concrete provider model. The cheaper
  *  Veo 3.1 Fast tier is preferred by default; we fall back to Veo 3.1
@@ -773,7 +786,7 @@ async function startWanI2V(
     },
   };
 
-  const res = await providerStartFetch(`${DASHSCOPE_BASE_URL}${DASHSCOPE_CREATE_PATH}`, {
+  const res = await guardedProviderStart(input, `${DASHSCOPE_BASE_URL}${DASHSCOPE_CREATE_PATH}`, {
     method: "POST",
     headers: {
       "Authorization": `Bearer ${apiKey}`,
@@ -829,7 +842,7 @@ async function startWanT2V(
     },
   };
 
-  const res = await providerStartFetch(`${DASHSCOPE_BASE_URL}${DASHSCOPE_CREATE_PATH}`, {
+  const res = await guardedProviderStart(input, `${DASHSCOPE_BASE_URL}${DASHSCOPE_CREATE_PATH}`, {
     method: "POST",
     headers: {
       "Authorization": `Bearer ${apiKey}`,
@@ -982,6 +995,12 @@ interface VeoState {
   prompt: string;
   // Whether phase 2 (extension) has already been dispatched.
   extensionStarted: boolean;
+  // Reference image URLs the initial (guarded) start was authorized for.
+  // Carried durably so a later poll can revalidate the caller's access
+  // immediately before the PAID extension submission — a share revoked
+  // while phase 1 renders must stop the extension, not just the next job.
+  // Absent on states written before this field existed.
+  referenceImageUrls?: string[];
   // ms since epoch when the *current* phase started; used for progress.
   phaseStartedAt: number;
   // Phase-1 video URI we still need to extend (set when extend was attempted
@@ -1237,26 +1256,14 @@ async function startVeo(
   }
 
 
-  // Persistent identity anchor: forward reference (Character Sheet) images so
-  // the subject stays consistent across chained cards. Veo 3.1 only; capped at 3.
-  // Best-effort — a failed fetch for a reference image must never break the job.
-  if (input.referenceImageUrls && input.referenceImageUrls.length > 0) {
-    const references: Array<Record<string, unknown>> = [];
-    for (const url of input.referenceImageUrls.slice(0, 3)) {
-      try {
-        const ref = await fetchAsInlineData(url);
-        references.push({
-          image: { bytesBase64Encoded: ref.data, mimeType: ref.mimeType },
-          referenceType: "asset",
-        });
-      } catch (e) {
-        logError("veo reference image fetch failed, skipping", {
-          error: (e as Error).message,
-        });
-      }
-    }
-    if (references.length > 0) instance.referenceImages = references;
-  }
+  // Persistent identity anchor: forward reference (Character Sheet / product)
+  // images so the subject stays consistent across chained cards. Veo 3.1 only;
+  // capped at 3. References are REQUIRED once requested: they must arrive
+  // pre-authorized and caller-downloaded (input.referenceImages). A missing
+  // reference fails the start BEFORE the paid Veo call (the orchestrator then
+  // fails the job and refunds) — never a silent identity drop, and never a
+  // service-role re-fetch that would bypass the caller's storage permissions.
+  instance.referenceImages = buildVeoReferenceImages(input);
 
 
   const body = {
@@ -1270,7 +1277,7 @@ async function startVeo(
     },
   };
 
-  const res = await providerStartFetch(
+  const res = await guardedProviderStart(input, 
     `${GEMINI_BASE}/models/${encodeURIComponent(veoModel)}:predictLongRunning?key=${encodeURIComponent(apiKey)}`,
     {
       method: "POST",
@@ -1297,6 +1304,9 @@ async function startVeo(
     prompt: input.prompt,
     extensionStarted: false,
     phaseStartedAt: Date.now(),
+    referenceImageUrls: input.referenceImageUrls && input.referenceImageUrls.length > 0
+      ? [...input.referenceImageUrls]
+      : undefined,
   };
   veoStartedAt.set(opName, Date.now());
 
@@ -1326,6 +1336,7 @@ async function startVeoExtension(
   state: VeoState,
   videoUri: string,
   apiKey: string,
+  revalidateReferences?: (() => Promise<void>) | null,
 ): Promise<string> {
   // Gemini Developer API for Veo 3.1 video extension accepts the previously
   // generated clip *by URI only* (not inline bytes — that returns 400
@@ -1346,7 +1357,17 @@ async function startVeoExtension(
     },
   };
 
-  const res = await providerStartFetch(
+  // The extension is a PAID provider start, so it goes through the same
+  // guard as the initial start: when the job carries references, the
+  // caller's access is revalidated immediately before this submission (and
+  // the submission is blocked outright when polling carries no revalidation
+  // callback). A share revoked during phase 1 therefore stops the extension
+  // instead of only blocking future jobs.
+  const res = await guardedProviderStart(
+    {
+      referenceImageUrls: state.referenceImageUrls ?? null,
+      revalidateReferences: revalidateReferences ?? null,
+    },
     `${GEMINI_BASE}/models/${encodeURIComponent(state.model)}:predictLongRunning?key=${encodeURIComponent(apiKey)}`,
     {
       method: "POST",
@@ -1368,7 +1389,11 @@ async function startVeoExtension(
 async function pollVeo(
   providerJobId: string,
   apiKey: string,
-  ctx?: { client: SupabaseClient; userId: string },
+  ctx?: {
+    client: SupabaseClient;
+    userId: string;
+    revalidateReferences?: (() => Promise<void>) | null;
+  },
 ): Promise<GenerationPollResult> {
   // Decode durable state. Fall back to legacy "raw opName" providerJobIds so
   // jobs created before this rollout keep working.
@@ -1519,7 +1544,7 @@ async function pollVeo(
     const extendUri = state.pendingExtensionUri ?? uri;
 
     try {
-      const newOp = await startVeoExtension(state, extendUri, apiKey);
+      const newOp = await startVeoExtension(state, extendUri, apiKey, ctx.revalidateReferences);
       const nextState: VeoState = {
         ...state,
         currentOp: newOp,
@@ -1539,6 +1564,24 @@ async function pollVeo(
         providerJobId: encodeVeoState(nextState),
       };
     } catch (e) {
+      // A reference-revalidation block is terminal, not a provider hiccup:
+      // fail with the guard's reason instead of retrying toward another
+      // paid submission the caller is no longer authorized for.
+      if (e instanceof ReferenceStartBlockedError) {
+        logError("veo extension blocked by reference revalidation", {
+          error: (e as Error).message,
+          initialOp: state.initialOp,
+        });
+        return {
+          status: "failed",
+          videoUrl: null,
+          thumbnailUrl: null,
+          aspectRatio: null,
+          duration: null,
+          reason: (e as Error).message,
+          progressPercent: null,
+        };
+      }
       const errMsg = (e as Error).message;
       const attempts = (state.extensionAttempts ?? 0) + 1;
 
@@ -1678,13 +1721,6 @@ async function startLocalVideo(
     response_format: "url",
   };
 
-  async function postCreate(url: string): Promise<Response> {
-    return await localVideoFetch(url, {
-      method: "POST",
-      headers: localVideoHeaders(localConfig),
-      body: JSON.stringify(body),
-    }, localConfig.timeoutMs);
-  }
 
   // Try each configured create attempt in order. A 404 means "wrong path on a
   // reachable router" — move on to the next candidate. Any non-404 response
@@ -1692,22 +1728,16 @@ async function startLocalVideo(
   const attempted = localConfig.createAttempts.map((u) => `POST ${urlPath(u)}`);
   let res: Response | null = null;
   try {
-    for (let i = 0; i < localConfig.createAttempts.length; i++) {
-      const url = localConfig.createAttempts[i];
-      const candidate = await postCreate(url);
-      if (candidate.status === 404 && i < localConfig.createAttempts.length - 1) {
-        logInfo("local video create fallback", {
-          from: urlPath(url),
-          to: urlPath(localConfig.createAttempts[i + 1]),
-          model: resolvedModel,
-        });
-        await candidate.body?.cancel().catch(() => {});
-        continue;
-      }
-      res = candidate;
-      break;
-    }
+    // Every real POST re-checks reference access immediately before the call.
+    res = await runGuardedCreateAttempts(
+      input,
+      localConfig.createAttempts,
+      (url, init) => localVideoFetch(url, init, localConfig.timeoutMs),
+      { method: "POST", headers: localVideoHeaders(localConfig), body: JSON.stringify(body) },
+      (from, to) => logInfo("local video create fallback", { from: urlPath(from), to: urlPath(to), model: resolvedModel }),
+    );
   } catch (err) {
+    if (err instanceof ReferenceStartBlockedError) throw err;
     logError("local video create unreachable", { error: (err as Error).message, model: resolvedModel });
     if (isUnreachableError(err)) throw new Error(LOCAL_UNREACHABLE_MESSAGE);
     throw err;
@@ -1822,26 +1852,20 @@ async function startComfyVideo(
   const attempted = config.createAttempts.map((u) => `POST ${urlPath(u)}`);
   let res: Response | null = null;
   try {
-    for (let i = 0; i < config.createAttempts.length; i++) {
-      const url = config.createAttempts[i];
-      const candidate = await localVideoFetch(url, {
+    // Every real POST re-checks reference access immediately before the call.
+    res = await runGuardedCreateAttempts(
+      input,
+      config.createAttempts,
+      (url, init) => localVideoFetch(url, init, config.timeoutMs),
+      {
         method: "POST",
         headers: localVideoHeaders(config),
         body: JSON.stringify({ prompt: workflow, client_id: "local-video-router" }),
-      }, config.timeoutMs);
-      if (candidate.status === 404 && i < config.createAttempts.length - 1) {
-        logInfo("comfy create fallback", {
-          from: urlPath(url),
-          to: urlPath(config.createAttempts[i + 1]),
-          model: resolvedModel,
-        });
-        await candidate.body?.cancel().catch(() => {});
-        continue;
-      }
-      res = candidate;
-      break;
-    }
+      },
+      (from, to) => logInfo("comfy create fallback", { from: urlPath(from), to: urlPath(to), model: resolvedModel }),
+    );
   } catch (err) {
+    if (err instanceof ReferenceStartBlockedError) throw err;
     logError("comfy create unreachable", { error: (err as Error).message, model: resolvedModel });
     if (isUnreachableError(err)) throw new Error(LOCAL_UNREACHABLE_MESSAGE);
     throw err;
@@ -2137,7 +2161,11 @@ async function startGeneration(
 async function pollGeneration(
   providerKey: ProviderKey,
   providerJobId: string,
-  ctx?: { client: SupabaseClient; userId: string },
+  ctx?: {
+    client: SupabaseClient;
+    userId: string;
+    revalidateReferences?: (() => Promise<void>) | null;
+  },
 ): Promise<GenerationPollResult> {
   const apiKey = getProviderApiKey(providerKey);
 

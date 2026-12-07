@@ -2,6 +2,9 @@
 import { corsHeaders } from "../_shared/core/http.ts";
 import { authenticate } from "../_shared/core/auth.ts";
 import { readJsonLoose } from "../_shared/core/safe-json.ts";
+import { getUserScopedClient } from "../_shared/core/supabase.ts";
+import { readExtraHosts, rlsSharedAssetLookup } from "../_shared/core/reference-auth.ts";
+import { createReferenceSession, ReferenceAccessError } from "../_shared/core/reference-fetch.ts";
 import {
   validateReferenceSpecs,
   buildIdentityEvalPrompt,
@@ -16,71 +19,22 @@ import {
   type EvalVerdict,
 } from "../_shared/identity-eval.ts";
 import { decideAttempt } from "./candidate.ts";
-import { bytesToBase64, createReferenceResolver } from "./references.ts";
 
 const ALLOWED_RATIOS = new Set(["1:1", "9:16", "16:9"]);
 
-// Reference (product / character) images come from the user's own image buckets
-// (e.g. user-images / generator assets). Accept HTTPS URLs that are either hosted
-// on our own Supabase storage origin under the caller's own user folder, or an
-// explicitly allowlisted public host. This mirrors the job-orchestrator gateway's
-// isAllowedReferenceUrl and prevents SSRF to arbitrary URLs.
-function isAllowedReferenceUrl(url: string, userId: string): boolean {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return false;
-  }
-  if (parsed.protocol !== "https:") return false;
-  const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
-  let storageOrigin = "";
-  try {
-    storageOrigin = new URL(supabaseUrl).origin;
-  } catch {
-    storageOrigin = "";
-  }
-  if (storageOrigin && parsed.origin === storageOrigin) {
-    return parsed.pathname.startsWith("/storage/v1/object/") &&
-      parsed.pathname.includes(`/${userId}/`);
-  }
-  const extraHosts = (Deno.env.get("ALLOWED_PUBLIC_FRAME_HOSTS") ?? "")
-    .split(",")
-    .map((h) => h.trim().toLowerCase())
-    .filter(Boolean);
-  return extraHosts.includes(parsed.hostname.toLowerCase());
-}
+// Reference (product / character) images are authorized per caller by the
+// shared reference-auth helper: own-folder objects, objects whose exact
+// generator_user_images row is visible to the caller through RLS (owned or
+// shared via library_shares), or allowlisted public hosts. Anything else is a
+// hard error (SSRF guard + no silent identity drop).
+const STORAGE_ORIGIN = (() => {
+  try { return new URL(Deno.env.get("SUPABASE_URL") ?? "").origin; } catch { return ""; }
+})();
 
-// The AI gateway fetches image URLs itself, but our storage buckets are private,
-// so a public object URL returns 400. Download the object server-side with the
-// service role and inline it as a base64 data URL (same approach as scenario-write).
-async function resolveImageForGateway(url: string): Promise<string> {
-  try {
-    const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
-    const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
-    const marker = "/storage/v1/object/";
-    const idx = url.indexOf(marker);
-    if (!idx || idx < 0 || !supabaseUrl || !serviceKey) return url;
-
-    let objectPath = url.slice(idx + marker.length);
-    if (objectPath.startsWith("public/")) objectPath = objectPath.slice("public/".length);
-    const authUrl = `${supabaseUrl}/storage/v1/object/${objectPath}`;
-
-    const res = await fetch(authUrl, {
-      headers: { Authorization: `Bearer ${serviceKey}`, apikey: serviceKey },
-    });
-    if (!res.ok) {
-      console.error("resolveImageForGateway fetch failed", res.status, authUrl);
-      return url;
-    }
-    const contentType = res.headers.get("content-type") || "image/png";
-    const b64 = bytesToBase64(new Uint8Array(await res.arrayBuffer()));
-    return `data:${contentType};base64,${b64}`;
-  } catch (e) {
-    console.error("resolveImageForGateway error", e);
-    return url;
-  }
-}
+const referenceAccessDenied = () =>
+  new Response(JSON.stringify({
+    error: "One or more reference images could not be validated. Re-select the product/character and try again.",
+  }), { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } });
 
 function ratioGuidance(ratio: string): string {
   switch (ratio) {
@@ -147,21 +101,22 @@ Deno.serve(async (req) => {
     // cap is identity-eval's own MAX_REFERENCE_IMAGES — a local, smaller cap
     // here would silently truncate a multi-angle product folder that
     // validateReferenceSpecs would otherwise accept.
-    const safeReferenceUrls = refSpecs
-      .slice(0, MAX_REFERENCE_IMAGES)
-      .filter((s) => s.url.length <= 2048 && isAllowedReferenceUrl(s.url, auth.userId));
-    // A reference that was supplied but failed security validation is a hard
-    // error, not a silent drop — otherwise the model would render without the
-    // identity the user explicitly chose.
-    const droppedReferenceCount = refSpecs.length - safeReferenceUrls.length;
-    if (droppedReferenceCount > 0) {
-      return new Response(JSON.stringify({
-        error: "One or more reference images could not be validated. Re-select the product/character and try again.",
-      }), {
-        status: 400,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
-    }
+    const cappedSpecs = refSpecs.slice(0, MAX_REFERENCE_IMAGES);
+    // Every supplied reference must authorize (owned, exact RLS-visible shared
+    // row with matching role, or allowlisted host) and download through the
+    // CALLER's storage permissions. Nothing is silently dropped.
+    const safeReferenceUrls = cappedSpecs;
+    if (refSpecs.length > cappedSpecs.length) return referenceAccessDenied();
+    const refSession = createReferenceSession(
+      cappedSpecs.map((s) => ({ url: s.url, role: s.role })),
+      {
+        userId: auth.userId,
+        ownStorageOrigin: STORAGE_ORIGIN,
+        extraHosts: readExtraHosts(Deno.env.get("ALLOWED_PUBLIC_FRAME_HOSTS")),
+        lookup: rlsSharedAssetLookup(getUserScopedClient(auth.authHeader)),
+      },
+      { ownStorageOrigin: STORAGE_ORIGIN, authHeader: auth.authHeader, anonKey: Deno.env.get("SUPABASE_ANON_KEY") ?? "" },
+    );
 
     if (!prompt) {
       return new Response(JSON.stringify({ error: "prompt is required" }), {
@@ -207,9 +162,13 @@ Deno.serve(async (req) => {
     // URLs as text. Private-bucket URLs are inlined as data URLs first. Each
     // image is preceded by an explicit role label so the model knows which
     // reference is the product vs the character.
-    // Request-scoped cache: every reference is downloaded/encoded once and
-    // reused by all generation and evaluation attempts.
-    const resolveRef = createReferenceResolver(resolveImageForGateway);
+    // Authorize and download every reference BEFORE any paid model call.
+    try {
+      await refSession.prepare();
+    } catch (e) {
+      console.error("reference preparation failed", (e as Error).message);
+      return referenceAccessDenied();
+    }
     const userContent: unknown[] = [{ type: "text", text: fullPrompt }];
     for (const spec of safeReferenceUrls) {
       const characterNote = spec.role === "character"
@@ -222,8 +181,7 @@ Deno.serve(async (req) => {
         type: "text",
         text: `${spec.role.toUpperCase()} reference image (preserve this exact ${spec.role} in the output):${characterNote}${sheetNote}`,
       });
-      const resolved = await resolveRef(spec.url);
-      userContent.push({ type: "image_url", image_url: { url: resolved } });
+      userContent.push({ type: "image_url", image_url: { url: refSession.dataUrl(spec.url) } });
     }
 
     const extractImage = (data: unknown): string | undefined => {
@@ -281,9 +239,10 @@ Deno.serve(async (req) => {
           type: "text",
           text: `REF_${i + 1} (${spec.role.toUpperCase()}):`,
         });
-        const resolved = await resolveRef(spec.url);
-        evalContent.push({ type: "image_url", image_url: { url: resolved } });
+        evalContent.push({ type: "image_url", image_url: { url: refSession.dataUrl(spec.url) } });
       }
+      // Re-check access immediately before the paid evaluator call.
+      await refSession.revalidate();
       const evalResp = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
         method: "POST",
         headers: {
@@ -330,6 +289,13 @@ Deno.serve(async (req) => {
             },
           ]
         : userContent;
+      // Re-check caller access (revocation / asset change) before every paid attempt.
+      try {
+        await refSession.revalidate();
+      } catch (e) {
+        console.error("reference revalidation failed", (e as Error).message);
+        return referenceAccessDenied();
+      }
       const resp = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
         method: "POST",
         headers: {
@@ -369,7 +335,13 @@ Deno.serve(async (req) => {
         continue;
       }
 
-      const evalResult = await evaluateIdentity(dataUrl);
+      let evalResult: Awaited<ReturnType<typeof evaluateIdentity>>;
+      try {
+        evalResult = await evaluateIdentity(dataUrl);
+      } catch (e) {
+        if (e instanceof ReferenceAccessError) return referenceAccessDenied();
+        throw e;
+      }
       lastEval = evalResult.outcome;
       lastVerdict = evalResult.verdict;
       const decision = decideAttempt({
