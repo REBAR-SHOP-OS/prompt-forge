@@ -10,7 +10,8 @@ const HEADER_CONTAINER = 'fixed left-4 top-4 flex flex-col items-center gap-2.5'
 
 // Regression coverage for moving Library out of the profile/email dropdown and
 // into a permanent header icon. The Library panel itself (isApprovedPanelOpen)
-// must keep the exact same open/close state and data source (approvedIds.size).
+// must keep the exact same open/close state; its badge count source is
+// libraryItems (Audit #16 one-count-source fix).
 describe('DashboardPage Library header icon', () => {
   it('toggles the existing Library panel via the same isApprovedPanelOpen state', () => {
     // The header icon must reuse the existing panel state, not a parallel one.
@@ -19,9 +20,12 @@ describe('DashboardPage Library header icon', () => {
     expect(source).toContain('const [isApprovedPanelOpen, setIsApprovedPanelOpen] = useState(false)')
   })
 
-  it('shows the Library badge from the existing approvedIds source', () => {
-    // Badge count must come from the same data source as before (approvedIds.size).
-    expect(source).toContain('{approvedIds.size}')
+  it('shows the Library badge from the libraryItems source (Audit #16)', () => {
+    // One count source: the badge counts what the panel actually lists
+    // (libraryItems), not the raw approvedIds set — approved ids can point at
+    // saved jobs that never render as Library cards, which is how the badge
+    // disagreed with the panel (badge 4 vs panel 0).
+    expect(source).toContain('{libraryItems.length}')
   })
 
   it('adds a Library tooltip on the header icon', () => {
