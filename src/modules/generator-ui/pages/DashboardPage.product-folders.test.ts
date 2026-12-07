@@ -59,7 +59,12 @@ describe('Storage Product Photos folders', () => {
     expect(source).toContain('const byName = new Map<string, UserImageItem[]>()')
     expect(source).toContain('for (const group of archiveProductGroups)')
     expect(source).toMatch(/const targets = byName\.get\(key\)/)
-    expect(source).toMatch(/if \(!targets \|\| targets\.length === 0\)/)
+    // Captions are an owner action: shared (read-only) photos are filtered
+    // out before the write, and a name matching only shared photos counts as
+    // unmatched — the local sync must never rewrite a shared description.
+    expect(source).toMatch(/const ownedTargets = \(targets \?\? \[\]\)\.filter\(\(t\) => !t\.user_id \|\| t\.user_id === userId\)/)
+    expect(source).toMatch(/if \(ownedTargets\.length === 0\)/)
+    expect(source).toMatch(/const targetIds = ownedTargets\.map\(\(t\) => t\.id\)/)
     // The write must cover all of them, not just the first.
     expect(source).toMatch(/\.update\(\{ description: text \}\)\s*\.in\('id', targetIds\)/)
     expect(source).toMatch(/\.eq\('user_id', userId\)/)

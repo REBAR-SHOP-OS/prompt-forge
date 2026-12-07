@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   usedMonth: 5000,
   lifetimeSpend: 12000,
   lifetimeSpendCount: 40,
+  sharedSpend: 0,
   completedJobs: 12,
   // query builders
   maybeSingle: vi.fn(),
@@ -77,6 +78,8 @@ function chain(final: unknown) {
   return b
 }
 
+vi.mock('./AdminSetPasswordSection', () => ({ AdminSetPasswordSection: () => null }))
+
 vi.mock('@/integrations/supabase/client', () => ({
   supabase: {
     from: (table: string) => {
@@ -86,6 +89,9 @@ vi.mock('@/integrations/supabase/client', () => ({
       if (table === 'generator_generation_jobs') return chain({ data: [], error: null, count: mocks.completedJobs })
       return chain({ data: [], error: null })
     },
+    // useUsageStats resolves visible owners via this RPC; a missing mock
+    // used to be hidden by the hook's old swallow-and-zero catch.
+    rpc: vi.fn().mockResolvedValue({ data: [], error: null }),
     channel: () => ({
       on: () => ({ on: () => ({ on: () => ({ on: () => ({ subscribe: () => ({}) }) }) }) }),
     }),

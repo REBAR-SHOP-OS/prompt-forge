@@ -20,6 +20,8 @@ export interface UsageStats {
   lifetimeSpend: number
   lifetimeSpendCount: number
   completedJobs: number
+  /** Credits spent by owners who shared their library with this user (never charged to this user). */
+  sharedSpend: number
 }
 
 export interface DayCell {
@@ -75,6 +77,22 @@ export function useUsageStats(enabled: boolean) {
       if (spendRes.error) throw spendRes.error
       if (jobsRes.error) throw jobsRes.error
 
+      // Shared spend: Supabase resolves query failures with an `error` field
+      // instead of throwing, so both results must be checked explicitly. A
+      // failed shared-spend query must surface through the outer stats error
+      // handler — never read as a valid zero total (which would hide the
+      // shared-spend card and bypass its warning).
+      let sharedSpend = 0
+      const { data: ownerIds, error: ownerIdsError } = await supabase.rpc('visible_owner_ids')
+      if (ownerIdsError) throw ownerIdsError
+      const others = (Array.isArray(ownerIds) ? ownerIds : []).filter((id): id is string => typeof id === 'string' && id !== user.id)
+      if (others.length > 0) {
+        const { data: sharedRows, error: sharedRowsError } = await supabase.from('billing_credit_transactions')
+          .select('amount').in('user_id', others).eq('type', 'spend')
+        if (sharedRowsError) throw sharedRowsError
+        sharedSpend = ((sharedRows ?? []) as Array<{ amount: number }>).reduce((s, r) => s + Math.abs(r.amount || 0), 0)
+      }
+
       const spendRows = (spendRes.data ?? []) as Array<{ amount: number }>
       const lifetimeSpend = spendRows.reduce((s, r) => s + Math.abs(r.amount || 0), 0)
       const quota = quotaRes.data
@@ -92,6 +110,7 @@ export function useUsageStats(enabled: boolean) {
         lifetimeSpend,
         lifetimeSpendCount: spendRows.length,
         completedJobs: jobsRes.count ?? 0,
+        sharedSpend,
       })
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load usage')
