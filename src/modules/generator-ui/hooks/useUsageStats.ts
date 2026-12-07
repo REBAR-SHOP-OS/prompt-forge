@@ -77,17 +77,20 @@ export function useUsageStats(enabled: boolean) {
       if (spendRes.error) throw spendRes.error
       if (jobsRes.error) throw jobsRes.error
 
+      // Shared spend: Supabase resolves query failures with an `error` field
+      // instead of throwing, so both results must be checked explicitly. A
+      // failed shared-spend query must surface through the outer stats error
+      // handler — never read as a valid zero total (which would hide the
+      // shared-spend card and bypass its warning).
       let sharedSpend = 0
-      try {
-        const { data: ownerIds } = await supabase.rpc('visible_owner_ids')
-        const others = (Array.isArray(ownerIds) ? ownerIds : []).filter((id): id is string => typeof id === 'string' && id !== user.id)
-        if (others.length > 0) {
-          const { data: sharedRows } = await supabase.from('billing_credit_transactions')
-            .select('amount').in('user_id', others).eq('type', 'spend')
-          sharedSpend = ((sharedRows ?? []) as Array<{ amount: number }>).reduce((s, r) => s + Math.abs(r.amount || 0), 0)
-        }
-      } catch (shareErr) {
-        console.warn('shared usage load failed', shareErr)
+      const { data: ownerIds, error: ownerIdsError } = await supabase.rpc('visible_owner_ids')
+      if (ownerIdsError) throw ownerIdsError
+      const others = (Array.isArray(ownerIds) ? ownerIds : []).filter((id): id is string => typeof id === 'string' && id !== user.id)
+      if (others.length > 0) {
+        const { data: sharedRows, error: sharedRowsError } = await supabase.from('billing_credit_transactions')
+          .select('amount').in('user_id', others).eq('type', 'spend')
+        if (sharedRowsError) throw sharedRowsError
+        sharedSpend = ((sharedRows ?? []) as Array<{ amount: number }>).reduce((s, r) => s + Math.abs(r.amount || 0), 0)
       }
 
       const spendRows = (spendRes.data ?? []) as Array<{ amount: number }>

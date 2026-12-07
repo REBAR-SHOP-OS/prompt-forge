@@ -138,8 +138,15 @@ describe("paid-render guards (source wiring)", () => {
   it("orchestrator hands the adapter a revalidation hook; every reference-bearing start goes through the guard", () => {
     expect(gw).toContain("revalidateReferences: callerRefs?.revalidate ?? null");
     expect(gw).toContain("await session.revalidate();");
-    // Only the Veo extension call (no references) may hit providerStartFetch directly.
-    expect(svc.match(/await providerStartFetch\(/g)?.length).toBe(1);
+    // No paid start may hit providerStartFetch directly — providerStartFetch
+    // survives only as the guard's default fetch. The Veo extension start is
+    // guarded too: it serves reference-bearing jobs (the durable Veo state
+    // carries the authorized reference URLs), and polling hands the adapter
+    // a caller-scoped revalidation hook built from the job's references.
+    expect(svc).not.toMatch(/await providerStartFetch\(/);
+    expect(svc).toContain("referenceImageUrls: state.referenceImageUrls ?? null");
+    expect(svc).toContain("ctx.revalidateReferences");
+    expect(gw).toContain("authorizeJobReferences(auth.userId, auth.authHeader, pollReferenceUrls)");
     expect(svc.match(/await guardedProviderStart\(input/g)?.length).toBe(3);
     // Both local fallback loops (ComfyUI + OpenAI-compatible) guard each real POST.
     expect(svc.match(/await runGuardedCreateAttempts\(/g)?.length).toBe(2);

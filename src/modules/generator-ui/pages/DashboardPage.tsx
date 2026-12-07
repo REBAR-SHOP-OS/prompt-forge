@@ -1661,13 +1661,19 @@ export default function DashboardPage() {
   // Ids of items the viewer does not own are tracked so edit/delete is refused.
   const visibleOwnerIdsRef = useRef<{ userId: string; ids: string[] } | null>(null)
   const sharedItemIdsRef = useRef<Set<string>>(new Set())
-  const loadVisibleOwnerIds = async (): Promise<string[]> => {
+  const loadVisibleOwnerIds = async (forceRefresh = false): Promise<string[]> => {
     if (!userId) return []
-    if (visibleOwnerIdsRef.current?.userId === userId) return visibleOwnerIdsRef.current.ids
+    if (!forceRefresh && visibleOwnerIdsRef.current?.userId === userId) return visibleOwnerIdsRef.current.ids
     const { data, error } = await supabase.rpc('visible_owner_ids')
+    if (error) {
+      // Never cache a failed lookup: pinning the self-only fallback for the
+      // whole dashboard session would hide new shares until a remount. Fall
+      // back to the last good result for this call only, if one exists.
+      console.warn('[library-share] owner lookup failed, showing own items only', error)
+      return visibleOwnerIdsRef.current?.userId === userId ? visibleOwnerIdsRef.current.ids : [userId]
+    }
     const ids = new Set<string>([userId])
-    if (!error && Array.isArray(data)) for (const id of data) if (typeof id === 'string' && id) ids.add(id)
-    if (error) console.warn('[library-share] owner lookup failed, showing own items only', error)
+    if (Array.isArray(data)) for (const id of data) if (typeof id === 'string' && id) ids.add(id)
     visibleOwnerIdsRef.current = { userId, ids: [...ids] }
     return visibleOwnerIdsRef.current.ids
   }
@@ -1687,7 +1693,10 @@ export default function DashboardPage() {
           ? supabase
               .from('generator_user_images')
               .select(USER_IMAGE_ROW_SELECT)
-              .in('user_id', await loadVisibleOwnerIds())
+              // Archive refresh re-resolves the visible owners so shares
+              // granted since the last load appear without a remount; the
+              // audio query below reuses this refresh's result.
+              .in('user_id', await loadVisibleOwnerIds(true))
               .is('deleted_at', null)
               .order('created_at', { ascending: false })
           : Promise.resolve({ data: [] as UserImageItem[] }),
@@ -5522,7 +5531,12 @@ export default function DashboardPage() {
         }
         const key = norm(file.name)
         const targets = byName.get(key)
-        if (!targets || targets.length === 0) {
+        // Captions are an owner action: shared (read-only) photos must never
+        // be caption targets. The owner-filtered DB update below would change
+        // no shared rows, but the local sync would still rewrite their
+        // descriptions and report success — filter to owned photos first.
+        const ownedTargets = (targets ?? []).filter((t) => !t.user_id || t.user_id === userId)
+        if (ownedTargets.length === 0) {
           unmatched.push(file.name)
           continue
         }
@@ -5538,7 +5552,7 @@ export default function DashboardPage() {
           continue
         }
         try {
-          const targetIds = targets.map((t) => t.id)
+          const targetIds = ownedTargets.map((t) => t.id)
           const { error } = await supabase
             .from('generator_user_images')
             .update({ description: text })

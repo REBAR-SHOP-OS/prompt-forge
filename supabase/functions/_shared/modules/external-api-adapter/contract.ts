@@ -120,10 +120,20 @@ export interface AiGateway {
   /**
    * Poll an in-flight generation by providerJobId. Used by the orchestrator
    * to surface terminal states without coupling to provider-specific logic.
+   *
+   * `ctx.revalidateReferences` carries caller-scoped reference authorization
+   * into polling: a poll can itself trigger a PAID provider start (the Veo
+   * extension submission), and that start must re-check the caller's access
+   * immediately beforehand, exactly like the initial start. Throwing aborts
+   * the paid start with no provider call.
    */
   pollGeneration(
     providerKey: ProviderKey,
     providerJobId: string,
-    ctx?: { client: SupabaseClient; userId: string },
+    ctx?: {
+      client: SupabaseClient;
+      userId: string;
+      revalidateReferences?: (() => Promise<void>) | null;
+    },
   ): Promise<GenerationPollResult>;
 }

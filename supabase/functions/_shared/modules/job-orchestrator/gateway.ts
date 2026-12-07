@@ -639,10 +639,25 @@ export const jobOrchestratorGateway = {
             detail.provider_key
           ) {
             try {
+              const pollReferenceUrls = detail.reference_image_urls ?? [];
               const poll = await aiGateway.pollGeneration(
                 detail.provider_key as ProviderKey,
                 detail.provider_job_id,
-                { client: svc, userId: auth.userId },
+                {
+                  client: svc,
+                  userId: auth.userId,
+                  // A poll can trigger a PAID Veo extension start. Carry the
+                  // caller-scoped reference authorization into polling so a
+                  // share revoked while phase 1 renders is re-checked (under
+                  // this caller's RLS) immediately before that submission.
+                  revalidateReferences: pollReferenceUrls.length > 0
+                    ? async () => {
+                      if (!(await authorizeJobReferences(auth.userId, auth.authHeader, pollReferenceUrls))) {
+                        throw new Error("Reference image access changed");
+                      }
+                    }
+                    : null,
+                },
               );
               logInfo("inline poll result", {
                 jobId: detail.id,

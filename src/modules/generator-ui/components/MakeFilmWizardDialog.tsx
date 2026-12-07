@@ -116,7 +116,7 @@ type ProductPhoto = {
   imageType?: string | null
 }
 
-type ProductPhotoSource = { id: string; title: string | null; storagePath: string; imageType?: string | null }
+type ProductPhotoSource = { id: string; user_id?: string | null; title: string | null; storagePath: string; imageType?: string | null }
 type ProductPhotoGroupSource = ProductPhotoGroup<ProductPhotoSource>
 
 async function signStorageUrlDeduped(storagePath: string, bucket: string, userId?: string | null): Promise<string> {
@@ -354,7 +354,7 @@ function MakeFilmWizardDialog({
     try {
       const { data, error: qErr } = await supabase
         .from('generator_user_images')
-        .select('id, storage_path, title')
+        .select('id, user_id, storage_path, title')
         .eq('category', 'product')
         .is('deleted_at', null)
         .order('created_at', { ascending: false })
@@ -362,6 +362,7 @@ function MakeFilmWizardDialog({
       const rows = (data ?? []).filter((r) => !r.title?.toLowerCase().includes('character'))
       const photos: ProductPhotoSource[] = rows.map((r) => ({
           id: r.id,
+          user_id: r.user_id,
           title: r.title ?? null,
           storagePath: r.storage_path,
         }))

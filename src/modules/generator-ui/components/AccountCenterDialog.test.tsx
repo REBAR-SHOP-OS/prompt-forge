@@ -89,6 +89,9 @@ vi.mock('@/integrations/supabase/client', () => ({
       if (table === 'generator_generation_jobs') return chain({ data: [], error: null, count: mocks.completedJobs })
       return chain({ data: [], error: null })
     },
+    // useUsageStats resolves visible owners via this RPC; a missing mock
+    // used to be hidden by the hook's old swallow-and-zero catch.
+    rpc: vi.fn().mockResolvedValue({ data: [], error: null }),
     channel: () => ({
       on: () => ({ on: () => ({ on: () => ({ on: () => ({ subscribe: () => ({}) }) }) }) }),
     }),

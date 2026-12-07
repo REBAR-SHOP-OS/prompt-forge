@@ -995,6 +995,12 @@ interface VeoState {
   prompt: string;
   // Whether phase 2 (extension) has already been dispatched.
   extensionStarted: boolean;
+  // Reference image URLs the initial (guarded) start was authorized for.
+  // Carried durably so a later poll can revalidate the caller's access
+  // immediately before the PAID extension submission — a share revoked
+  // while phase 1 renders must stop the extension, not just the next job.
+  // Absent on states written before this field existed.
+  referenceImageUrls?: string[];
   // ms since epoch when the *current* phase started; used for progress.
   phaseStartedAt: number;
   // Phase-1 video URI we still need to extend (set when extend was attempted
@@ -1298,6 +1304,9 @@ async function startVeo(
     prompt: input.prompt,
     extensionStarted: false,
     phaseStartedAt: Date.now(),
+    referenceImageUrls: input.referenceImageUrls && input.referenceImageUrls.length > 0
+      ? [...input.referenceImageUrls]
+      : undefined,
   };
   veoStartedAt.set(opName, Date.now());
 
@@ -1327,6 +1336,7 @@ async function startVeoExtension(
   state: VeoState,
   videoUri: string,
   apiKey: string,
+  revalidateReferences?: (() => Promise<void>) | null,
 ): Promise<string> {
   // Gemini Developer API for Veo 3.1 video extension accepts the previously
   // generated clip *by URI only* (not inline bytes — that returns 400
@@ -1347,7 +1357,17 @@ async function startVeoExtension(
     },
   };
 
-  const res = await providerStartFetch(
+  // The extension is a PAID provider start, so it goes through the same
+  // guard as the initial start: when the job carries references, the
+  // caller's access is revalidated immediately before this submission (and
+  // the submission is blocked outright when polling carries no revalidation
+  // callback). A share revoked during phase 1 therefore stops the extension
+  // instead of only blocking future jobs.
+  const res = await guardedProviderStart(
+    {
+      referenceImageUrls: state.referenceImageUrls ?? null,
+      revalidateReferences: revalidateReferences ?? null,
+    },
     `${GEMINI_BASE}/models/${encodeURIComponent(state.model)}:predictLongRunning?key=${encodeURIComponent(apiKey)}`,
     {
       method: "POST",
@@ -1369,7 +1389,11 @@ async function startVeoExtension(
 async function pollVeo(
   providerJobId: string,
   apiKey: string,
-  ctx?: { client: SupabaseClient; userId: string },
+  ctx?: {
+    client: SupabaseClient;
+    userId: string;
+    revalidateReferences?: (() => Promise<void>) | null;
+  },
 ): Promise<GenerationPollResult> {
   // Decode durable state. Fall back to legacy "raw opName" providerJobIds so
   // jobs created before this rollout keep working.
@@ -1520,7 +1544,7 @@ async function pollVeo(
     const extendUri = state.pendingExtensionUri ?? uri;
 
     try {
-      const newOp = await startVeoExtension(state, extendUri, apiKey);
+      const newOp = await startVeoExtension(state, extendUri, apiKey, ctx.revalidateReferences);
       const nextState: VeoState = {
         ...state,
         currentOp: newOp,
@@ -1540,6 +1564,24 @@ async function pollVeo(
         providerJobId: encodeVeoState(nextState),
       };
     } catch (e) {
+      // A reference-revalidation block is terminal, not a provider hiccup:
+      // fail with the guard's reason instead of retrying toward another
+      // paid submission the caller is no longer authorized for.
+      if (e instanceof ReferenceStartBlockedError) {
+        logError("veo extension blocked by reference revalidation", {
+          error: (e as Error).message,
+          initialOp: state.initialOp,
+        });
+        return {
+          status: "failed",
+          videoUrl: null,
+          thumbnailUrl: null,
+          aspectRatio: null,
+          duration: null,
+          reason: (e as Error).message,
+          progressPercent: null,
+        };
+      }
       const errMsg = (e as Error).message;
       const attempts = (state.extensionAttempts ?? 0) + 1;
 
@@ -2119,7 +2161,11 @@ async function startGeneration(
 async function pollGeneration(
   providerKey: ProviderKey,
   providerJobId: string,
-  ctx?: { client: SupabaseClient; userId: string },
+  ctx?: {
+    client: SupabaseClient;
+    userId: string;
+    revalidateReferences?: (() => Promise<void>) | null;
+  },
 ): Promise<GenerationPollResult> {
   const apiKey = getProviderApiKey(providerKey);
 
