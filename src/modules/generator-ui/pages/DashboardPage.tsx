@@ -267,6 +267,8 @@ import { getUpcomingMajorOccasion } from '@/modules/generator-ui/lib/majorOccasi
 import { resolveMusicTimelineEnd } from '@/modules/generator-ui/lib/musicTimeline'
 import { spliceRegeneratedCard } from '@/modules/generator-ui/lib/regenerationOrder'
 import {
+  copyCoverBetweenScopes,
+  copyCoverDurationBetweenScopes,
   moveCoverBetweenScopes,
   moveCoverDurationBetweenScopes,
 } from '@/modules/generator-ui/lib/coverScope'
@@ -6224,57 +6226,37 @@ export default function DashboardPage() {
   // draft so the user can edit and re-finalize.
   function reopenFinalAsDraft(video: JobDetail) {
     const finalId = video.id
-    if (
-      typeof window !== 'undefined' &&
-      !window.confirm('Reopen this final film for editing? It will move back to Drafts.')
-    ) {
-      return
-    }
 
     // 1. Source snapshot that produced this final film.
     const sourceJobs = projectSourceJobs[finalId] ?? []
     const sourceImages = projectSourceImages[finalId] ?? []
 
-    // 2. Reuse the original durable draft id from the clips' draft_group_id when
-    //    present; otherwise mint a fresh draft id.
-    const groupUuid =
-      sourceJobs.map((j) => j.draft_group_id).find((g): g is string => !!g) ??
-      sourceImages.map((i) => i.draft_group_id).find((g): g is string => !!g)
-    const draftId = groupUuid
-      ? draftIdForGroupUuid(groupUuid)
-      : `draft-${secureRandomId()}`
+    // DUPLICATE-TO-EDIT (Audit #8): reopening a final film copies its project
+    // into a NEW draft. The final film, its Library entry, and its exported
+    // file stay exactly as they are. (The previous behavior moved the film
+    // back to Drafts and removed it from the Library.)
+    if (sourceJobs.length === 0 && sourceImages.length === 0) {
+      // No snapshot was saved for this film, so there are no clips to
+      // restore. Say so plainly instead of opening a silent empty project.
+      setVideoColumnMessage(
+        'This final film has no saved project snapshot, so its clips cannot be restored for editing. The exported film is unchanged.',
+      )
+      return
+    }
 
-    // 3. Remove the final film from the Library.
-    setMergedEntries((prev) => {
-      const next = prev.filter((m) => m.id !== finalId)
-      persistMerged(next)
-      return next
-    })
-    setApprovedIds((prev) => {
-      if (!prev.has(finalId)) return prev
-      const next = new Set(prev)
-      next.delete(finalId)
-      if (approvedStorageKey) {
-        try { window.localStorage.setItem(approvedStorageKey, JSON.stringify(Array.from(next))) } catch { /* ignore */ }
-      }
-      return next
-    })
-    setProjectSourceJobs((prev) => {
-      if (!(finalId in prev)) return prev
-      const { [finalId]: _dropJobs, ...rest } = prev
-      persistProjectSourceJobs(rest)
-      return rest
-    })
-    setProjectSourceImages((prev) => {
-      if (!(finalId in prev)) return prev
-      const { [finalId]: _dropImgs, ...rest } = prev
-      persistProjectSourceImages(rest)
-      return rest
-    })
-    // NOTE: the final film's audio is NOT removed here. It is moved atomically
-    // to the draft scope in step 8b below. Deleting it here (in a separate
-    // functional update) would race the move and leave the draft without any
-    // persisted soundtrack — the exact bug this avoids.
+    if (
+      typeof window !== 'undefined' &&
+      !window.confirm('Copy this final film into a new draft for editing? The final film stays in your Library unchanged.')
+    ) {
+      return
+    }
+
+    // 2. Always mint a fresh draft id — the copy is a new draft, never the
+    //    original draft's identity.
+    const draftId = `draft-${secureRandomId()}`
+
+    // 3. The final film is NOT removed: merged entries, approved ids, and the
+    //    final's own source snapshots all stay untouched.
 
 
 
@@ -6304,23 +6286,10 @@ export default function DashboardPage() {
       return next
     })
 
-    // 6. Re-stamp ownership back to the draft.
-    if (sourceJobs.length > 0) {
-      setJobDraftMap((prev) => {
-        const next = { ...prev }
-        for (const j of sourceJobs) next[j.id] = draftId
-        persistJobDraftMap(next)
-        return next
-      })
-    }
-    if (sourceImages.length > 0) {
-      setImageDraftMap((prev) => {
-        const next = { ...prev }
-        for (const i of sourceImages) next[i.id] = draftId
-        persistImageDraftMap(next)
-        return next
-      })
-    }
+    // 6. Ownership maps are deliberately NOT re-stamped: the clips still
+    //    belong to the final film's project as well. The copy lives in the
+    //    draft snapshot above (draftSourceJobs/draftSourceImages keyed by the
+    //    new draftId), which is what restoring this draft reads.
 
     // 7. Restore clips/images into the live workspace.
     if (sourceJobs.length > 0) {
@@ -6358,30 +6327,26 @@ export default function DashboardPage() {
       })
     }
 
-    // 8. The Final entry is being removed, so move its cover association to
-    // the reopened Draft. Leaving it under finalId orphaned the cover and made
-    // Reopen look destructive even though the underlying image still existed.
+    // 8. COPY the cover association to the new draft scope — the final keeps
+    // its own cover (duplicate-to-edit, Audit #8).
     setCoverImages((prev) => {
-      const next = moveCoverBetweenScopes(prev, finalId, draftId)
+      const next = copyCoverBetweenScopes(prev, finalId, draftId)
       if (next !== prev) persistCoverImages(next)
       return next
     })
     setCoverDurations((prev) => {
-      const next = moveCoverDurationBetweenScopes(prev, finalId, draftId)
+      const next = copyCoverDurationBetweenScopes(prev, finalId, draftId)
       if (next !== prev) persistCoverDurations(next)
       return next
     })
 
-    // 8b. Move the film's persisted audio over to the draft scope so the
-    // soundtrack stays attached and is restored into the live audio state.
-    // Single atomic update: drop finalId AND write draftId in one pass so the
-    // draft always ends up with a durable soundtrack mapping.
+    // 8b. COPY the film's persisted audio to the draft scope so the copy has
+    // the soundtrack and the final keeps its own.
     const movedAudio = projectAudio[finalId]
     setProjectAudio((prev) => {
       const audio = prev[finalId] ?? movedAudio
       if (!audio) return prev
-      const { [finalId]: _dropAudio, ...rest } = prev
-      const next = { ...rest, [draftId]: audio }
+      const next = { ...prev, [draftId]: audio }
       persistProjectAudio(next)
       return next
     })
@@ -12739,8 +12704,8 @@ export default function DashboardPage() {
                               event.stopPropagation()
                               reopenFinalAsDraft(video)
                             }}
-                            aria-label="Reopen for editing"
-                            title="Reopen for editing"
+                            aria-label="Reopen as new draft"
+                            title="Reopen as new draft — copies this film's project into a new draft; the final film stays unchanged"
                             className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-accent-warm/20 text-accent-warm/70 transition hover:border-accent-warm/50 hover:bg-accent-warm/10 hover:text-accent-warm"
                           >
                             <Pencil className="h-4 w-4" aria-hidden="true" />
@@ -13891,6 +13856,21 @@ export default function DashboardPage() {
         <div className="fixed bottom-4 left-1/2 z-30 flex w-[min(96rem,calc(100vw-2rem))] -translate-x-1/2 items-center justify-center gap-2 rounded-[22px] border border-border bg-surface/95 p-4 text-center text-xs text-muted-foreground shadow-[0_22px_70px_rgba(0,0,0,0.48)] backdrop-blur-xl sm:bottom-[clamp(1rem,4.8vh,3.4rem)] sm:w-[min(96rem,calc(100vw-56rem))]">
           <Lock className="h-3.5 w-3.5" aria-hidden="true" />
           <span>This final video is read-only. Use Start over to create a new project.</span>
+          {(() => {
+            const finalVideo = selectedProjectId
+              ? mergedEntries.find((v) => v.id === selectedProjectId)
+              : undefined
+            if (!finalVideo) return null
+            return (
+              <button
+                type="button"
+                onClick={() => reopenFinalAsDraft(finalVideo)}
+                className="ml-2 shrink-0 rounded-full border border-border bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground transition hover:opacity-90"
+              >
+                Reopen as new draft
+              </button>
+            )
+          })()}
         </div>
       )}
 
