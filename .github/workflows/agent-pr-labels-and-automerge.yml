@@ -202,7 +202,7 @@ jobs:
             exit 0
           fi
 
-          if echo ",$labels," | grep -Eq ",(do-not-merge|blocked|hold|needs-owner),"; then
+          if echo ",$labels," | grep -Eq ",(do-not-merge|blocked|hold|needs-owner|no-automerge|needs-sattar|high-risk|production|security|database|auth|payments|website-live|secrets),"; then
             add_label "status:blocked"
             echo "::notice::Blocked/hold label present; not eligible for auto-merge."
             disarm_auto_merge
@@ -210,13 +210,79 @@ jobs:
           fi
 
           if [ "$draft" = "true" ]; then
-            echo "Agent PR is draft; marking ready for review before evaluating auto-merge."
-            gh pr ready "$PR" --repo "$REPO" || true
+            echo "::notice::PR is draft; not eligible for auto-merge until a human marks it ready (policy gate 3 — this workflow never un-drafts)."
+            disarm_auto_merge
+            exit 0
           fi
 
           if [ "$mergeable" != "MERGEABLE" ]; then
             add_label "status:blocked"
             echo "::notice::PR mergeability is $mergeable; not eligible for auto-merge."
+            disarm_auto_merge
+            exit 0
+          fi
+
+          # ---- Cure A policy gates (.github/copilot-instructions.md governs) ----
+          # Gate 1+12: the safe-automerge label must be present, and it must not
+          # have been added by the PR author (no self-arming).
+          if ! echo ",$labels," | grep -q ",safe-automerge,"; then
+            echo "::notice::No safe-automerge label; not eligible for auto-merge (policy gate 1)."
+            disarm_auto_merge
+            exit 0
+          fi
+          label_actor="$(gh api --paginate "repos/$REPO/issues/$PR/events?per_page=100" | jq -r '[.[] | select(.event == "labeled") | select(.label.name == "safe-automerge")] | last | .actor.login // ""')"
+          pr_author="$(echo "$PR_JSON" | jq -r '.author.login')"
+          if [ -n "$label_actor" ] && [ "$label_actor" = "$pr_author" ]; then
+            add_label "status:blocked"
+            echo "::notice::safe-automerge was added by the PR author ($label_actor); self-arming is not eligible (policy gate 12)."
+            disarm_auto_merge
+            exit 0
+          fi
+
+          # Gates 7+8: path scoping. Blocked paths always override safe paths.
+          # .github/workflows/** and .github/copilot-instructions.md are blocked:
+          # changes there require Sattar's manual review and manual merge.
+          changed_files="$(gh pr diff "$PR" --repo "$REPO" --name-only)"
+          blocked_hit="$(printf '%s\n' "$changed_files" | grep -E '^(supabase/|\.github/workflows/|\.github/CODEOWNERS$|\.github/copilot-instructions\.md$|docs/team/)|(^|/)(migrations|secrets|auth|rls|payment|checkout|woocommerce|rfq|email|send-email|quickbooks|accounting)/|(^|/)\.env' | head -1 || true)"
+          if [ -n "$blocked_hit" ]; then
+            add_label "status:blocked"
+            echo "::notice::Blocked path changed ($blocked_hit); not eligible for auto-merge — Sattar manual review and manual merge required (policy gate 8)."
+            disarm_auto_merge
+            exit 0
+          fi
+          unsafe_hit="$(printf '%s\n' "$changed_files" | grep -vE '^(docs/|tests/|README\.md$|src/.*\.(test|spec)\.[^.]+$)' | head -1 || true)"
+          if [ -n "$unsafe_hit" ]; then
+            add_label "status:blocked"
+            echo "::notice::Changed file is outside the safe paths ($unsafe_hit); not eligible for auto-merge (policy gate 7)."
+            disarm_auto_merge
+            exit 0
+          fi
+
+          # Gates 9+10: the PR body must carry a validation result and a rollback command.
+          pr_body="$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')"
+          if ! printf '%s' "$pr_body" | grep -qi 'validation' || ! printf '%s' "$pr_body" | grep -qi 'rollback'; then
+            add_label "status:blocked"
+            echo "::notice::PR body is missing a validation result or a rollback command; not eligible for auto-merge (policy gates 9-10)."
+            disarm_auto_merge
+            exit 0
+          fi
+
+          # Gate 6+11: a human approval at the exact head — Sattar's own login.
+          # (An approval by the PR author never counts; bot reviews are the
+          # separate evidence gate below, not this one.)
+          human_ok="$(gh api --paginate "repos/$REPO/pulls/$PR/reviews?per_page=100" | jq -s 'add' | jq -r --arg sha "$head_sha" '[.[] | select(.user.login == "rebarshop-24") | select(.commit_id == $sha)] | last | .state // ""')"
+          if [ "$human_ok" != "APPROVED" ]; then
+            add_label "status:review-needed"
+            echo "::notice::No human approval from Sattar at head $head_sha; not eligible for auto-merge (policy gate 6)."
+            disarm_auto_merge
+            exit 0
+          fi
+
+          # Gate 5: no unresolved conversations.
+          unresolved="$(gh api graphql -f query='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{isResolved}}}}}' -f owner="${REPO%%/*}" -f name="${REPO##*/}" -F number="$PR" --jq '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved == false)] | length' 2>/dev/null || echo fail)"
+          if [ "$unresolved" != "0" ]; then
+            add_label "status:review-needed"
+            echo "::notice::Unresolved review conversations remain ($unresolved); not eligible for auto-merge (policy gate 5)."
             disarm_auto_merge
             exit 0
           fi
