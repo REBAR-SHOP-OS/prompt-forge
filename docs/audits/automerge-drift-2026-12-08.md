@@ -90,3 +90,29 @@ First-hand reads, 2026-12-08: the full workflow file at main ·
 copilot-instructions.md lines 79–130 · the workflow's git history
 (#90 enabled it, #91/#92 hardened the review gates, #291 parity pass).
 No settings, rulesets, or workflow files were changed by this audit.
+
+## Resolution — Cure A applied (Sattar's ruling, 2026-12-09)
+
+Sattar ruled **Cure A**: this policy file governs; the workflow is
+tightened to match it. Applied in this same PR:
+
+- `.github/workflows/agent-pr-labels-and-automerge.yml` now enforces,
+  in order, before its existing review-evidence and checks gates:
+  the policy's full blocked-label list (gate 2, superset of the old
+  four) · draft PRs are never un-drafted by the workflow and are not
+  eligible (gate 3) · `safe-automerge` label required, and void if
+  the PR author added it (gates 1+12) · path scoping — blocked paths
+  (incl. `.github/workflows/**` and this policy file: Sattar manual
+  review + manual merge) always block, and any file outside the safe
+  paths blocks (gates 7+8) · PR body must carry a validation result
+  and a rollback command (gates 9+10) · a human approval from Sattar
+  at the exact head (gates 6+11) · no unresolved conversations
+  (gate 5, GraphQL reviewThreads).
+- `.github/copilot-instructions.md` now names the workflow as the
+  one approved auto-merge workflow (the policy's own naming step),
+  effective on Sattar's manual merge of this PR.
+- Checks: workflow YAML parses; both run scripts pass `bash -n`.
+
+This PR changes `.github/workflows/**` and the policy file, so under
+the policy it is itself **never auto-merge eligible**: it merges only
+on Sattar's manual review and manual merge.
