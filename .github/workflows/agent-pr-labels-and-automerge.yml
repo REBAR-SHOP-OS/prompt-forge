@@ -210,7 +210,7 @@ jobs:
           fi
 
           if [ "$draft" = "true" ]; then
-            echo "::notice::PR is draft; not eligible for auto-merge until a human marks it ready (policy gate 3 — this workflow never un-drafts)."
+            echo "::notice::PR is draft; not eligible for auto-merge until a human marks it ready (policy gate 3 ΓÇö this workflow never un-drafts)."
             disarm_auto_merge
             exit 0
           fi
@@ -230,7 +230,7 @@ jobs:
             disarm_auto_merge
             exit 0
           fi
-          label_actor="$(gh api --paginate "repos/$REPO/issues/$PR/events?per_page=100" | jq -r '[.[] | select(.event == "labeled") | select(.label.name == "safe-automerge")] | last | .actor.login // ""')"
+          label_actor="$(gh api --paginate "repos/$REPO/issues/$PR/events?per_page=100" | jq -s 'add' | jq -r '[.[] | select(.event == "labeled") | select(.label.name == "safe-automerge")] | last | .actor.login // ""')"
           pr_author="$(echo "$PR_JSON" | jq -r '.author.login')"
           if [ -n "$label_actor" ] && [ "$label_actor" = "$pr_author" ]; then
             add_label "status:blocked"
@@ -246,7 +246,7 @@ jobs:
           blocked_hit="$(printf '%s\n' "$changed_files" | grep -E '^(supabase/|\.github/workflows/|\.github/CODEOWNERS$|\.github/copilot-instructions\.md$|docs/team/)|(^|/)(migrations|secrets|auth|rls|payment|checkout|woocommerce|rfq|email|send-email|quickbooks|accounting)/|(^|/)\.env' | head -1 || true)"
           if [ -n "$blocked_hit" ]; then
             add_label "status:blocked"
-            echo "::notice::Blocked path changed ($blocked_hit); not eligible for auto-merge — Sattar manual review and manual merge required (policy gate 8)."
+            echo "::notice::Blocked path changed ($blocked_hit); not eligible for auto-merge ΓÇö Sattar manual review and manual merge required (policy gate 8)."
             disarm_auto_merge
             exit 0
           fi
@@ -267,7 +267,7 @@ jobs:
             exit 0
           fi
 
-          # Gate 6+11: a human approval at the exact head — Sattar's own login.
+          # Gate 6+11: a human approval at the exact head ΓÇö Sattar's own login.
           # (An approval by the PR author never counts; bot reviews are the
           # separate evidence gate below, not this one.)
           human_ok="$(gh api --paginate "repos/$REPO/pulls/$PR/reviews?per_page=100" | jq -s 'add' | jq -r --arg sha "$head_sha" '[.[] | select(.user.login == "rebarshop-24") | select(.commit_id == $sha)] | last | .state // ""')"
@@ -278,8 +278,19 @@ jobs:
             exit 0
           fi
 
-          # Gate 5: no unresolved conversations.
-          unresolved="$(gh api graphql -f query='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{isResolved}}}}}' -f owner="${REPO%%/*}" -f name="${REPO##*/}" -F number="$PR" --jq '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved == false)] | length' 2>/dev/null || echo fail)"
+          # Gate 5: no unresolved conversations. Every page of review
+          # threads is checked: the connection is walked by cursor and
+          # the unresolved counts are summed across all pages.
+          unresolved=0
+          cursor=""
+          while :; do
+            page="$(gh api graphql -f query='query($owner:String!,$name:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{isResolved}}}}}' -f owner="${REPO%%/*}" -f name="${REPO##*/}" -F number="$PR" -f cursor="$cursor" 2>/dev/null)" || { unresolved=fail; break; }
+            page_count="$(echo "$page" | jq -r '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved == false)] | length' 2>/dev/null)" || { unresolved=fail; break; }
+            unresolved=$((unresolved + page_count))
+            has_next="$(echo "$page" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage')"
+            [ "$has_next" = "true" ] || break
+            cursor="$(echo "$page" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.endCursor')"
+          done
           if [ "$unresolved" != "0" ]; then
             add_label "status:review-needed"
             echo "::notice::Unresolved review conversations remain ($unresolved); not eligible for auto-merge (policy gate 5)."
