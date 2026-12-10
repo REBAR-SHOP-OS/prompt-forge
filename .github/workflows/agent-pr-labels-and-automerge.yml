@@ -1,4 +1,4 @@
-name: Agent PR labels and full auto-merge
+﻿name: Agent PR labels and full auto-merge
 
 on:
   issue_comment:
@@ -12,6 +12,7 @@ on:
       - reopened
       - synchronize
       - converted_to_draft
+      - ready_for_review
       - labeled
       - unlabeled
   pull_request_review:
@@ -210,7 +211,7 @@ jobs:
           fi
 
           if [ "$draft" = "true" ]; then
-            echo "::notice::PR is draft; not eligible for auto-merge until a human marks it ready (policy gate 3 ΓÇö this workflow never un-drafts)."
+            echo "::notice::PR is draft; not eligible for auto-merge until a human marks it ready (policy gate 3 ╬ô├ç├╢ this workflow never un-drafts)."
             disarm_auto_merge
             exit 0
           fi
@@ -240,17 +241,21 @@ jobs:
           fi
 
           # Gates 7+8: path scoping. Blocked paths always override safe paths.
-          # .github/workflows/** and .github/copilot-instructions.md are blocked:
-          # changes there require Sattar's manual review and manual merge.
-          changed_files="$(gh pr diff "$PR" --repo "$REPO" --name-only)"
-          blocked_hit="$(printf '%s\n' "$changed_files" | grep -E '^(supabase/|\.github/workflows/|\.github/CODEOWNERS$|\.github/copilot-instructions\.md$|docs/team/)|(^|/)(migrations|secrets|auth|rls|payment|checkout|woocommerce|rfq|email|send-email|quickbooks|accounting)/|(^|/)\.env' | head -1 || true)"
+          # Evaluate BOTH original and destination paths for renamed files
+          # (gh pr diff --name-only only returns destination paths).
+          changed_files_json="$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" | jq -s 'add')"
+          changed_files="$(echo "$changed_files_json" | jq -r '[.[] | .filename] | .[]')"
+          renamed_origins="$(echo "$changed_files_json" | jq -r '[.[] | select(.previous_filename != null) | .previous_filename] | .[]')"
+          all_paths="$(printf '%s\n%s\n' "$changed_files" "$renamed_origins")"
+
+          blocked_hit="$(printf '%s\n' "$all_paths" | grep -E '^(supabase/|\.github/workflows/|\.github/CODEOWNERS$|\.github/copilot-instructions\.md$|docs/team/)|(^|/)(migrations|secrets|auth|rls|payment|checkout|woocommerce|rfq|email|send-email|quickbooks|accounting)/|(^|/)\.env' | head -1 || true)"
           if [ -n "$blocked_hit" ]; then
             add_label "status:blocked"
-            echo "::notice::Blocked path changed ($blocked_hit); not eligible for auto-merge ΓÇö Sattar manual review and manual merge required (policy gate 8)."
+            echo "::notice::Blocked path changed ($blocked_hit); not eligible for auto-merge — Sattar manual review and manual merge required (policy gate 8)."
             disarm_auto_merge
             exit 0
           fi
-          unsafe_hit="$(printf '%s\n' "$changed_files" | grep -vE '^(docs/|tests/|README\.md$|src/.*\.(test|spec)\.[^.]+$)' | head -1 || true)"
+          unsafe_hit="$(printf '%s\n' "$all_paths" | grep -vE '^(docs/|tests/|README\.md$|src/.*\.(test|spec)\.[^.]+$)' | head -1 || true)"
           if [ -n "$unsafe_hit" ]; then
             add_label "status:blocked"
             echo "::notice::Changed file is outside the safe paths ($unsafe_hit); not eligible for auto-merge (policy gate 7)."
@@ -267,7 +272,7 @@ jobs:
             exit 0
           fi
 
-          # Gate 6+11: a human approval at the exact head ΓÇö Sattar's own login.
+          # Gate 6+11: a human approval at the exact head ╬ô├ç├╢ Sattar's own login.
           # (An approval by the PR author never counts; bot reviews are the
           # separate evidence gate below, not this one.)
           human_ok="$(gh api --paginate "repos/$REPO/pulls/$PR/reviews?per_page=100" | jq -s 'add' | jq -r --arg sha "$head_sha" '[.[] | select(.user.login == "rebarshop-24") | select(.commit_id == $sha)] | last | .state // ""')"
