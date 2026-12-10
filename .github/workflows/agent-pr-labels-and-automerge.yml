@@ -237,15 +237,25 @@ jobs:
           pr_author="$(echo "$PR_JSON" | jq -r '.author.login')"
           # P3: reject missing provenance (fail closed). If we cannot determine
           # who added the safe-automerge label, block the merge.
+          # P3: canonicalize bot identities before provenance comparison.
+          # The PR author API returns "app/rebar-agent-bot" while event
+          # actors return "rebar-agent-bot[bot]"; raw comparison treats the
+          # same bot as different and permits self-arming.
+          canonicalize() {
+            printf '%s' "$1" | sed 's/^app\///; s/\[bot\]$//'
+          }
+          label_actor_canon="$(canonicalize "$label_actor")"
+          pr_author_canon="$(canonicalize "$pr_author")"
+
           if [ -z "$label_actor" ]; then
             add_label "status:blocked"
             echo "::notice::Cannot determine who added the safe-automerge label; missing provenance blocks auto-merge (policy gate 12)."
             disarm_auto_merge
             exit 0
           fi
-          if [ "$label_actor" = "$pr_author" ]; then
+          if [ "$label_actor_canon" = "$pr_author_canon" ]; then
             add_label "status:blocked"
-            echo "::notice::safe-automerge was added by the PR author ($label_actor); self-arming is not eligible (policy gate 12)."
+            echo "::notice::safe-automerge was added by the PR author ($label_actor, canonicalized matches $pr_author); self-arming is not eligible (policy gate 12)."
             disarm_auto_merge
             exit 0
           fi
@@ -254,6 +264,20 @@ jobs:
           # Evaluate BOTH original and destination paths for renamed files
           # (gh pr diff --name-only only returns destination paths).
           changed_files_json="$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" | jq -s 'add')"
+          # P2: reject incomplete changed-file enumerations. GitHub's pull
+          # files endpoint caps at 3,000 entries even with --paginate. An
+          # author can place 3,000 allowed docs/** files before a blocked
+          # supabase/** change, so both path predicates pass and the blocked
+          # file can auto-merge. Compare the returned count with the PR's
+          # total changed-file count and FAIL CLOSED on any mismatch.
+          api_file_count="$(echo "$changed_files_json" | jq -r 'length')"
+          pr_file_count="$(echo "$PR_JSON" | jq -r '.changedFiles // "0"')"
+          if [ "$api_file_count" != "$pr_file_count" ]; then
+            add_label "status:blocked"
+            echo "::notice::Changed-file enumeration incomplete (API returned $api_file_count files, PR reports $pr_file_count); cannot verify path scoping — blocking auto-merge (policy gate 8)."
+            disarm_auto_merge
+            exit 0
+          fi
           changed_files="$(echo "$changed_files_json" | jq -r '[.[] | .filename] | .[]')"
           renamed_origins="$(echo "$changed_files_json" | jq -r '[.[] | select(.previous_filename != null) | .previous_filename] | .[]')"
           all_paths="$(printf '%s\n%s\n' "$changed_files" "$renamed_origins")"
