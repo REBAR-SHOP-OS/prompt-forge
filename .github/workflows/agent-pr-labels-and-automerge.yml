@@ -281,10 +281,10 @@ jobs:
           # next ## header or end of body. Then strip bullets, whitespace, and
           # template placeholder lines to see if real content remains.
           val_section="$(printf '%s' "$pr_body" | sed -n '/## 4\. Validation Evidence/,/## /p' | sed '1d;$d')"
-          val_content="$(printf '%s' "$val_section" | sed 's/^[-*]//g; s/^[[:space:]]*//; s/[[:space:]]*$//' | grep -vE '^[[:space:]]*$' | grep -viE '^(local checks|github checks|preview|known failing|manual test notes):?[[:space:]]*$' | head -c 500)"
+          val_content="$(printf '%s' "$val_section" | sed 's/^[-*]//g; s/^[[:space:]]*//; s/[[:space:]]*$//' | grep -vE '^[[:space:]]*$' | grep -viE '^(local checks|github checks|preview|known failing|manual test notes):?[[:space:]]*$' | head -c 500)" || true
           # Extract content after the Rollback header similarly.
           rollback_section="$(printf '%s' "$pr_body" | sed -n '/## 5\. Rollback/,/## /p' | sed '1d;$d')"
-          rollback_content="$(printf '%s' "$rollback_section" | sed 's/^[-*]//g; s/^[[:space:]]*//; s/[[:space:]]*$//' | grep -vE '^[[:space:]]*$' | grep -viE '^(code rollback|data rollback|deployment rollback):?[[:space:]]*$' | head -c 500)"
+          rollback_content="$(printf '%s' "$rollback_section" | sed 's/^[-*]//g; s/^[[:space:]]*//; s/[[:space:]]*$//' | grep -vE '^[[:space:]]*$' | grep -viE '^(code rollback|data rollback|deployment rollback):?[[:space:]]*$' | head -c 500)" || true
           if [ -z "$val_content" ] || [ -z "$rollback_content" ]; then
             add_label "status:blocked"
             echo "::notice::PR body validation or rollback sections are empty or only contain template placeholders; not eligible for auto-merge (policy gates 9-10)."
