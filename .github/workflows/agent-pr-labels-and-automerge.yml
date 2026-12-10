@@ -273,11 +273,21 @@ jobs:
             exit 0
           fi
 
-          # Gates 9+10: the PR body must carry a validation result and a rollback command.
+          # Gates 9+10: the PR body must carry POPULATED validation evidence
+          # and a rollback command. The template section headers alone are not
+          # enough — there must be real content beyond the placeholders.
           pr_body="$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')"
-          if ! printf '%s' "$pr_body" | grep -qi 'validation' || ! printf '%s' "$pr_body" | grep -qi 'rollback'; then
+          # Extract content after the Validation Evidence header, stopping at the
+          # next ## header or end of body. Then strip bullets, whitespace, and
+          # template placeholder lines to see if real content remains.
+          val_section="$(printf '%s' "$pr_body" | sed -n '/## 4\. Validation Evidence/,/## /p' | sed '1d;$d')"
+          val_content="$(printf '%s' "$val_section" | sed 's/^[-*]//g; s/^[[:space:]]*//; s/[[:space:]]*$//' | grep -vE '^[[:space:]]*$' | grep -viE '^(local checks|github checks|preview|known failing|manual test notes):?[[:space:]]*$' | head -c 500)"
+          # Extract content after the Rollback header similarly.
+          rollback_section="$(printf '%s' "$pr_body" | sed -n '/## 5\. Rollback/,/## /p' | sed '1d;$d')"
+          rollback_content="$(printf '%s' "$rollback_section" | sed 's/^[-*]//g; s/^[[:space:]]*//; s/[[:space:]]*$//' | grep -vE '^[[:space:]]*$' | grep -viE '^(code rollback|data rollback|deployment rollback):?[[:space:]]*$' | head -c 500)"
+          if [ -z "$val_content" ] || [ -z "$rollback_content" ]; then
             add_label "status:blocked"
-            echo "::notice::PR body is missing a validation result or a rollback command; not eligible for auto-merge (policy gates 9-10)."
+            echo "::notice::PR body validation or rollback sections are empty or only contain template placeholders; not eligible for auto-merge (policy gates 9-10)."
             disarm_auto_merge
             exit 0
           fi
@@ -296,15 +306,23 @@ jobs:
           # Gate 5: no unresolved conversations. Every page of review
           # threads is checked: the connection is walked by cursor and
           # the unresolved counts are summed across all pages.
+          # P2 fix: on the first request omit the cursor variable entirely so
+          # GraphQL receives after:null; only pass endCursor on subsequent
+          # pages. Using -f with an empty string sends after:"" which is an
+          # invalid cursor and causes the whole gate to fail closed.
           unresolved=0
           cursor=""
           while :; do
-            page="$(gh api graphql -f query='query($owner:String!,$name:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{isResolved}}}}}' -f owner="${REPO%%/*}" -f name="${REPO##*/}" -F number="$PR" -f cursor="$cursor" 2>/dev/null)" || { unresolved=fail; break; }
+            if [ -z "$cursor" ]; then
+              page="$(gh api graphql -f query='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){pageInfo{hasNextPage endCursor} nodes{isResolved}}}}}' -f owner="${REPO%%/*}" -f name="${REPO##*/}" -F number="$PR" 2>/dev/null)" || { unresolved=fail; break; }
+            else
+              page="$(gh api graphql -f query='query($owner:String!,$name:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{isResolved}}}}}' -f owner="${REPO%%/*}" -f name="${REPO##*/}" -F number="$PR" -f cursor="$cursor" 2>/dev/null)" || { unresolved=fail; break; }
+            fi
             page_count="$(echo "$page" | jq -r '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved == false)] | length' 2>/dev/null)" || { unresolved=fail; break; }
             unresolved=$((unresolved + page_count))
             has_next="$(echo "$page" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage')"
             [ "$has_next" = "true" ] || break
-            cursor="$(echo "$page" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.endCursor')"
+            cursor="$(echo "$page" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.endCursor // ""')"
           done
           if [ "$unresolved" != "0" ]; then
             add_label "status:review-needed"
