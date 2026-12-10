@@ -19,6 +19,10 @@ on:
     types:
       - submitted
       - dismissed
+  pull_request_review_thread:
+    types:
+      - resolved
+      - unresolved
   check_suite:
     types:
       - completed
