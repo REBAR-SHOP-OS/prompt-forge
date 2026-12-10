@@ -226,14 +226,24 @@ jobs:
           # ---- Cure A policy gates (.github/copilot-instructions.md governs) ----
           # Gate 1+12: the safe-automerge label must be present, and it must not
           # have been added by the PR author (no self-arming).
-          if ! echo ",$labels," | grep -q ",safe-automerge,"; then
+          # Use exact JSON match — never comma-flatten labels (P3: a label like
+          # "safe-automerge,decoy" must not pass the grep).
+          if ! echo "$PR_JSON" | jq -e '[.labels[].name] | index("safe-automerge") != null' >/dev/null 2>&1; then
             echo "::notice::No safe-automerge label; not eligible for auto-merge (policy gate 1)."
             disarm_auto_merge
             exit 0
           fi
           label_actor="$(gh api --paginate "repos/$REPO/issues/$PR/events?per_page=100" | jq -s 'add' | jq -r '[.[] | select(.event == "labeled") | select(.label.name == "safe-automerge")] | last | .actor.login // ""')"
           pr_author="$(echo "$PR_JSON" | jq -r '.author.login')"
-          if [ -n "$label_actor" ] && [ "$label_actor" = "$pr_author" ]; then
+          # P3: reject missing provenance (fail closed). If we cannot determine
+          # who added the safe-automerge label, block the merge.
+          if [ -z "$label_actor" ]; then
+            add_label "status:blocked"
+            echo "::notice::Cannot determine who added the safe-automerge label; missing provenance blocks auto-merge (policy gate 12)."
+            disarm_auto_merge
+            exit 0
+          fi
+          if [ "$label_actor" = "$pr_author" ]; then
             add_label "status:blocked"
             echo "::notice::safe-automerge was added by the PR author ($label_actor); self-arming is not eligible (policy gate 12)."
             disarm_auto_merge
