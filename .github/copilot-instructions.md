@@ -78,13 +78,16 @@ missing info; do not change code unless needed.
 
 ## Auto-merge eligibility after repair
 **Copilot may not enable auto-merge by itself.**
-**No auto-merge workflow is currently approved.** A workflow becomes approved
-only if Sattar names it explicitly in this file and that workflow file is
-reviewed and merged manually. Until then, Copilot may only recommend auto-merge
+**Approved workflow (named by Sattar, 2026-12-09, Cure A ruling):**
+`.github/workflows/agent-pr-labels-and-automerge.yml` is the one approved
+auto-merge workflow for agent PRs, effective when the PR carrying this naming
+is reviewed and merged manually by Sattar. It may merge an agent PR only when
+every eligibility gate below is true at the exact head. No other workflow is
+approved. Until that manual merge lands, Copilot may only recommend auto-merge
 eligibility; it may not enable auto-merge.
 
-This section is advisory for a possible future, separately reviewed policy. It
-does not authorize Copilot to mark ready, approve, merge, deploy, or publish.
+This section does not authorize Copilot to mark ready, approve, merge, deploy,
+or publish on its own — the named workflow acts only through the gates below.
 
 Auto-merge is allowed only if ALL are true:
 1. PR has label `safe-automerge`.
