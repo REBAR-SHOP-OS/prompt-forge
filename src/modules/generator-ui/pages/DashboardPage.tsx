@@ -4123,12 +4123,10 @@ export default function DashboardPage() {
   }
 
 
-  // Cost preview / confirm dialog state
+  // Cost preview / confirm dialog state. The cost confirm is the only spend
+  // guard on video generation, so it is shown for EVERY generation — there is
+  // no "don't ask again" bypass (Audit #15).
   const [confirmCostOpen, setConfirmCostOpen] = useState(false)
-  const [dontAskCost, setDontAskCost] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false
-    return window.sessionStorage.getItem('ui:skip-cost-confirm') === '1'
-  })
   const submitConfirmedRef = useRef(false)
   const costEstimate = useMemo(
     () => estimateGenerationCost(selectedModel, durationSeconds, {
@@ -12985,9 +12983,16 @@ export default function DashboardPage() {
         onSubmit={(e) => {
           e.preventDefault()
           if (isSubmitting || hasUploadingFiles || isEnhancingPrompt) return
-          if (submitConfirmedRef.current || dontAskCost) {
+          if (submitConfirmedRef.current) {
             submitConfirmedRef.current = false
             void handleSubmit({ preventDefault: () => {} } as FormEvent<HTMLFormElement>)
+            return
+          }
+          // Money guard (Audit #3): never open the cost confirm for a job
+          // that cannot be submitted — an empty prompt with no start frame
+          // must not reach a spend prompt. Surface the reason instead.
+          if (!canSubmit) {
+            setComposerError(blockedReason ?? 'Add a prompt and Start/End frames before rendering.')
             return
           }
           setConfirmCostOpen(true)
@@ -14155,6 +14160,15 @@ export default function DashboardPage() {
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-2.5 rounded-lg border border-border bg-surface-2 p-4 text-sm">
+            <div className="flex items-start justify-between gap-4">
+              <span className="shrink-0 text-muted-foreground">Making</span>
+              <span className="text-right font-semibold">
+                {isTextToVideo ? 'Text to Video' : 'Image to Video'}
+                {promptText.trim()
+                  ? <> — &ldquo;{promptText.trim().length > 80 ? `${promptText.trim().slice(0, 80)}…` : promptText.trim()}&rdquo;</>
+                  : null}
+              </span>
+            </div>
             <div className="flex items-center justify-between">
               <span className="text-muted-foreground">Model</span>
               <span className="font-semibold">{selectedModel.label}</span>
@@ -14180,22 +14194,6 @@ export default function DashboardPage() {
               </span>
             </div>
           </div>
-          <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
-            <input
-              type="checkbox"
-              className="h-3.5 w-3.5 accent-amber-300"
-              checked={dontAskCost}
-              onChange={(e) => {
-                const v = e.target.checked
-                setDontAskCost(v)
-                if (typeof window !== 'undefined') {
-                  if (v) window.sessionStorage.setItem('ui:skip-cost-confirm', '1')
-                  else window.sessionStorage.removeItem('ui:skip-cost-confirm')
-                }
-              }}
-            />
-            Don&apos;t ask again this session
-          </label>
           <DialogFooter className="gap-2 sm:gap-2">
             <button
               type="button"
