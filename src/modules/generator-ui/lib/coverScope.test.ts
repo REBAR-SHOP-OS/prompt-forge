@@ -6,6 +6,8 @@ import {
   clearCoverDurationForScope,
   moveCoverBetweenScopes,
   moveCoverDurationBetweenScopes,
+  copyCoverBetweenScopes,
+  copyCoverDurationBetweenScopes,
   shouldIncludeCoverInMerge,
   type CoverMap,
   type CoverDurationMap,
@@ -130,6 +132,23 @@ describe('coverScope', () => {
     it('does not invent a cover when the source scope has none', () => {
       const covers: CoverMap = { unrelated: makeCover('other') }
       expect(moveCoverBetweenScopes(covers, 'missing', 'draft-a')).toBe(covers)
+    })
+  })
+
+  describe('duplicate-to-edit copies (Audit #8)', () => {
+    it('copies the cover and duration to the new draft and KEEPS the final scope intact', () => {
+      const cover = makeCover('img-1')
+      expect(copyCoverBetweenScopes({ 'merged-a': cover }, 'merged-a', 'draft-copy'))
+        .toEqual({ 'merged-a': cover, 'draft-copy': cover })
+      expect(copyCoverDurationBetweenScopes({ 'merged-a': 5 }, 'merged-a', 'draft-copy'))
+        .toEqual({ 'merged-a': 5, 'draft-copy': 5 })
+    })
+
+    it('copy does not invent a cover when the source scope has none', () => {
+      const covers: CoverMap = { unrelated: makeCover('other') }
+      expect(copyCoverBetweenScopes(covers, 'missing', 'draft-a')).toBe(covers)
+      const durations: CoverDurationMap = { unrelated: 3 }
+      expect(copyCoverDurationBetweenScopes(durations, 'missing', 'draft-a')).toBe(durations)
     })
   })
 

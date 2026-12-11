@@ -163,6 +163,7 @@ import {
 } from '@/modules/generator-ui/lib/productAdHandoff'
 import ClipTrimmerDialog from '@/modules/generator-ui/components/ClipTrimmerDialog'
 import { AccountCenterDialog } from '@/modules/generator-ui/components/AccountCenterDialog'
+import { CreditBalanceChip } from '@/modules/generator-ui/components/CreditBalanceChip'
 import { initialsForName } from '@/modules/generator-ui/lib/initials'
 import { ThemeSwitcher } from '@/modules/generator-ui/components/ThemeSwitcher'
 import VideoToVideoDialog from '@/modules/generator-ui/components/VideoToVideoDialog'
@@ -264,8 +265,11 @@ import { proxiedVideoUrl, parseStorageRef } from '@/modules/generator-ui/lib/pro
 import { purgeMergedFilmStorage } from '@/modules/generator-ui/lib/mergedFilmPurge'
 import { getUpcomingMajorOccasion } from '@/modules/generator-ui/lib/majorOccasions'
 import { resolveMusicTimelineEnd } from '@/modules/generator-ui/lib/musicTimeline'
+import { finalFilmAutoName, filterLibraryItems } from '@/modules/generator-ui/lib/libraryNaming'
 import { spliceRegeneratedCard } from '@/modules/generator-ui/lib/regenerationOrder'
 import {
+  copyCoverBetweenScopes,
+  copyCoverDurationBetweenScopes,
   moveCoverBetweenScopes,
   moveCoverDurationBetweenScopes,
 } from '@/modules/generator-ui/lib/coverScope'
@@ -1506,6 +1510,7 @@ export default function DashboardPage() {
     try { window.localStorage.setItem('generator:aspectRatio', aspectRatio) } catch { /* ignore */ }
   }, [aspectRatio])
   const [isApprovedPanelOpen, setIsApprovedPanelOpen] = useState(false)
+  const [libraryQuery, setLibraryQuery] = useState('')
   // ----- Storage archive: every film the user ever made, read live from the
   // server (independent of drafts/library local state). -----
   const [isArchiveOpen, setIsArchiveOpen] = useState(false)
@@ -1782,9 +1787,10 @@ export default function DashboardPage() {
       for (const id of ids) {
         try {
           if (archiveTab === 'films') {
-            // Final videos live client-side (merged-*); drafts are server jobs.
+            // Final videos live client-side (merged-*); drafts are the
+            // Library's draft projects (one count source, Audit #14).
             if (filmsCategory === 'final') await deleteCardConfirmed(id)
-            else await handleDeleteArchiveJob(id)
+            else deleteCard(id)
           } else if (archiveTab === 'images' || archiveTab === 'products') {
             await handleDeleteUserImage(id)
           } else {
@@ -3481,6 +3487,7 @@ export default function DashboardPage() {
   const [musicFadeInSec, setMusicFadeInSec] = useState<number>(0)
   const [musicFadeOutSec, setMusicFadeOutSec] = useState<number>(0)
   const [isMusicDialogOpen, setIsMusicDialogOpen] = useState(false)
+  const [isMusicSourceOpen, setIsMusicSourceOpen] = useState(false)
   const [isVoiceoverOpen, setIsVoiceoverOpen] = useState(false)
   // Bumped on Start Over / workspace reset to clear VoiceoverDialog's transient
   // state (text, generated audio, translation) without touching durable data.
@@ -4123,12 +4130,10 @@ export default function DashboardPage() {
   }
 
 
-  // Cost preview / confirm dialog state
+  // Cost preview / confirm dialog state. The cost confirm is the only spend
+  // guard on video generation, so it is shown for EVERY generation — there is
+  // no "don't ask again" bypass (Audit #15).
   const [confirmCostOpen, setConfirmCostOpen] = useState(false)
-  const [dontAskCost, setDontAskCost] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false
-    return window.sessionStorage.getItem('ui:skip-cost-confirm') === '1'
-  })
   const submitConfirmedRef = useRef(false)
   const costEstimate = useMemo(
     () => estimateGenerationCost(selectedModel, durationSeconds, {
@@ -6277,57 +6282,37 @@ export default function DashboardPage() {
   // draft so the user can edit and re-finalize.
   function reopenFinalAsDraft(video: JobDetail) {
     const finalId = video.id
-    if (
-      typeof window !== 'undefined' &&
-      !window.confirm('Reopen this final film for editing? It will move back to Drafts.')
-    ) {
-      return
-    }
 
     // 1. Source snapshot that produced this final film.
     const sourceJobs = projectSourceJobs[finalId] ?? []
     const sourceImages = projectSourceImages[finalId] ?? []
 
-    // 2. Reuse the original durable draft id from the clips' draft_group_id when
-    //    present; otherwise mint a fresh draft id.
-    const groupUuid =
-      sourceJobs.map((j) => j.draft_group_id).find((g): g is string => !!g) ??
-      sourceImages.map((i) => i.draft_group_id).find((g): g is string => !!g)
-    const draftId = groupUuid
-      ? draftIdForGroupUuid(groupUuid)
-      : `draft-${secureRandomId()}`
+    // DUPLICATE-TO-EDIT (Audit #8): reopening a final film copies its project
+    // into a NEW draft. The final film, its Library entry, and its exported
+    // file stay exactly as they are. (The previous behavior moved the film
+    // back to Drafts and removed it from the Library.)
+    if (sourceJobs.length === 0 && sourceImages.length === 0) {
+      // No snapshot was saved for this film, so there are no clips to
+      // restore. Say so plainly instead of opening a silent empty project.
+      setVideoColumnMessage(
+        'This final film has no saved project snapshot, so its clips cannot be restored for editing. The exported film is unchanged.',
+      )
+      return
+    }
 
-    // 3. Remove the final film from the Library.
-    setMergedEntries((prev) => {
-      const next = prev.filter((m) => m.id !== finalId)
-      persistMerged(next)
-      return next
-    })
-    setApprovedIds((prev) => {
-      if (!prev.has(finalId)) return prev
-      const next = new Set(prev)
-      next.delete(finalId)
-      if (approvedStorageKey) {
-        try { window.localStorage.setItem(approvedStorageKey, JSON.stringify(Array.from(next))) } catch { /* ignore */ }
-      }
-      return next
-    })
-    setProjectSourceJobs((prev) => {
-      if (!(finalId in prev)) return prev
-      const { [finalId]: _dropJobs, ...rest } = prev
-      persistProjectSourceJobs(rest)
-      return rest
-    })
-    setProjectSourceImages((prev) => {
-      if (!(finalId in prev)) return prev
-      const { [finalId]: _dropImgs, ...rest } = prev
-      persistProjectSourceImages(rest)
-      return rest
-    })
-    // NOTE: the final film's audio is NOT removed here. It is moved atomically
-    // to the draft scope in step 8b below. Deleting it here (in a separate
-    // functional update) would race the move and leave the draft without any
-    // persisted soundtrack — the exact bug this avoids.
+    if (
+      typeof window !== 'undefined' &&
+      !window.confirm('Copy this final film into a new draft for editing? The final film stays in your Library unchanged.')
+    ) {
+      return
+    }
+
+    // 2. Always mint a fresh draft id — the copy is a new draft, never the
+    //    original draft's identity.
+    const draftId = `draft-${secureRandomId()}`
+
+    // 3. The final film is NOT removed: merged entries, approved ids, and the
+    //    final's own source snapshots all stay untouched.
 
 
 
@@ -6357,23 +6342,10 @@ export default function DashboardPage() {
       return next
     })
 
-    // 6. Re-stamp ownership back to the draft.
-    if (sourceJobs.length > 0) {
-      setJobDraftMap((prev) => {
-        const next = { ...prev }
-        for (const j of sourceJobs) next[j.id] = draftId
-        persistJobDraftMap(next)
-        return next
-      })
-    }
-    if (sourceImages.length > 0) {
-      setImageDraftMap((prev) => {
-        const next = { ...prev }
-        for (const i of sourceImages) next[i.id] = draftId
-        persistImageDraftMap(next)
-        return next
-      })
-    }
+    // 6. Ownership maps are deliberately NOT re-stamped: the clips still
+    //    belong to the final film's project as well. The copy lives in the
+    //    draft snapshot above (draftSourceJobs/draftSourceImages keyed by the
+    //    new draftId), which is what restoring this draft reads.
 
     // 7. Restore clips/images into the live workspace.
     if (sourceJobs.length > 0) {
@@ -6411,30 +6383,26 @@ export default function DashboardPage() {
       })
     }
 
-    // 8. The Final entry is being removed, so move its cover association to
-    // the reopened Draft. Leaving it under finalId orphaned the cover and made
-    // Reopen look destructive even though the underlying image still existed.
+    // 8. COPY the cover association to the new draft scope — the final keeps
+    // its own cover (duplicate-to-edit, Audit #8).
     setCoverImages((prev) => {
-      const next = moveCoverBetweenScopes(prev, finalId, draftId)
+      const next = copyCoverBetweenScopes(prev, finalId, draftId)
       if (next !== prev) persistCoverImages(next)
       return next
     })
     setCoverDurations((prev) => {
-      const next = moveCoverDurationBetweenScopes(prev, finalId, draftId)
+      const next = copyCoverDurationBetweenScopes(prev, finalId, draftId)
       if (next !== prev) persistCoverDurations(next)
       return next
     })
 
-    // 8b. Move the film's persisted audio over to the draft scope so the
-    // soundtrack stays attached and is restored into the live audio state.
-    // Single atomic update: drop finalId AND write draftId in one pass so the
-    // draft always ends up with a durable soundtrack mapping.
+    // 8b. COPY the film's persisted audio to the draft scope so the copy has
+    // the soundtrack and the final keeps its own.
     const movedAudio = projectAudio[finalId]
     setProjectAudio((prev) => {
       const audio = prev[finalId] ?? movedAudio
       if (!audio) return prev
-      const { [finalId]: _dropAudio, ...rest } = prev
-      const next = { ...rest, [draftId]: audio }
+      const next = { ...prev, [draftId]: audio }
       persistProjectAudio(next)
       return next
     })
@@ -8489,8 +8457,37 @@ export default function DashboardPage() {
     if (musicUrl) {
       setIsMusicDialogOpen(true)
     } else {
-      musicFileInputRef.current?.click()
+      // Offer both sources: a new upload, or a track already saved in
+      // Storage › Audio (Audit #18 — previously upload-only).
+      void loadArchive()
+      setIsMusicSourceOpen(true)
     }
+  }
+
+  async function handlePickStorageMusic(item: UserAudioItem) {
+    let url = item.url ?? null
+    if (!url) {
+      try {
+        const { data } = await supabase.storage
+          .from(USER_AUDIO_BUCKET)
+          .createSignedUrl(item.storage_path, 60 * 60 * 24)
+        url = data?.signedUrl ?? null
+      } catch { /* fall through */ }
+    }
+    if (!url) return
+    if (musicUrl) {
+      try { URL.revokeObjectURL(musicUrl) } catch { /* ignore */ }
+    }
+    const dur = item.duration_seconds ?? 0
+    setMusicName(item.name ?? 'Music')
+    setMusicUrl(url)
+    setMusicDuration(dur)
+    setMusicRange([0, dur])
+    setMusicTimeline([0, mergedDurationSec])
+    setMusicFadeInSec(0)
+    setMusicFadeOutSec(0)
+    setIsMusicSourceOpen(false)
+    setIsMusicDialogOpen(true)
   }
 
   function handleMusicFileChange(e: ChangeEvent<HTMLInputElement>) {
@@ -9012,7 +9009,11 @@ export default function DashboardPage() {
         id: mergedId,
         status: 'completed',
         narration_text: aggregatedNarrationText,
-        input_prompt: `Final Film (${mergeClips.length} clip${mergeClips.length === 1 ? '' : 's'})`,
+        input_prompt: finalFilmAutoName({
+          createdAt: new Date(nowIso),
+          productName: selectedProduct?.title,
+          clipCount: mergeClips.length,
+        }),
         provider_key: 'final-film',
         model_key: 'merge',
         provider_job_id: null,
@@ -9654,7 +9655,7 @@ export default function DashboardPage() {
               >
                 <Library className="h-5 w-5" aria-hidden="true" />
                 <span className="absolute -right-1 -top-1 grid h-4 min-w-4 place-items-center rounded-full border border-border bg-surface-2 px-1 text-[10px] font-semibold leading-none text-foreground/90 tabular-nums">
-                  {approvedIds.size}
+                  {libraryItems.length}
                 </span>
               </button>
             </TooltipTrigger>
@@ -9804,7 +9805,7 @@ export default function DashboardPage() {
                 </DialogTitle>
                 <span className="grid h-6 min-w-6 place-items-center rounded-full border border-border px-2 text-xs font-semibold text-foreground/80">
                   {archiveTab === 'films'
-                    ? archiveJobs.length + finalizedItems.length
+                    ? draftItems.length + finalizedItems.length
                     : archiveTab === 'images'
                       ? archiveImages.length
                       : archiveTab === 'products'
@@ -9836,7 +9837,7 @@ export default function DashboardPage() {
               >
                 <Clapperboard className="h-3.5 w-3.5" aria-hidden="true" />
                 Films
-                <span className="ml-1 rounded-full bg-surface-2 px-1.5 text-[10px] tabular-nums">{archiveJobs.length + finalizedItems.length}</span>
+                <span className="ml-1 rounded-full bg-surface-2 px-1.5 text-[10px] tabular-nums">{draftItems.length + finalizedItems.length}</span>
               </button>
               <button
                 type="button"
@@ -9884,7 +9885,7 @@ export default function DashboardPage() {
             {(() => {
               const currentIds =
                 archiveTab === 'films'
-                  ? (filmsCategory === 'final' ? finalizedItems.map((j) => j.id) : archiveJobs.map((j) => j.id))
+                  ? (filmsCategory === 'final' ? finalizedItems.map((j) => j.id) : draftItems.map((j) => j.id))
                   : archiveTab === 'images'
                     ? archiveImages.map((i) => i.id)
                     : archiveTab === 'products'
@@ -10531,10 +10532,12 @@ export default function DashboardPage() {
               for (const v of archiveVideos) {
                 if (!videoByJob.has(v.job_id)) videoByJob.set(v.job_id, v)
               }
-              const draftCount = archiveJobs.length
+              // One count source (Audit #14): Storage and the Library read
+              // the same finalizedItems / draftItems, so their counts agree.
+              const draftCount = draftItems.length
               const finalCount = finalizedItems.length
               const entries: (JobSummary | JobDetail)[] = (
-                filmsCategory === 'final' ? [...finalizedItems] : [...archiveJobs]
+                filmsCategory === 'final' ? [...finalizedItems] : [...draftItems]
               ).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
               const subTab = (cat: 'final' | 'drafts', label: string, count: number) => (
                 <button
@@ -10577,7 +10580,7 @@ export default function DashboardPage() {
                       <p className="mt-2 text-xs leading-5 text-muted-foreground">
                         {filmsCategory === 'final'
                           ? 'Finalized films you merge will appear here.'
-                          : 'Every clip you generate will be archived here with its date.'}
+                          : 'Draft projects from your Library appear here — the same drafts, with the same count.'}
                       </p>
                     </div>
                   </div>
@@ -10610,9 +10613,17 @@ export default function DashboardPage() {
               return (
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                   {entries.map((job) => {
+                    const draftPreview = filmsCategory === 'final'
+                      ? null
+                      : resolveDraftLibraryPreview(
+                          job.id,
+                          draftSourceJobs[job.id] ?? [],
+                          draftSourceImages[job.id] ?? [],
+                          job as JobDetail,
+                        )
                     const video = filmsCategory === 'final'
                       ? ((job as JobDetail).video ?? undefined)
-                      : videoByJob.get(job.id)
+                      : ((draftPreview?.kind === 'video' ? draftPreview.video : undefined) ?? videoByJob.get(job.id))
                     return (
                       <article
                         key={job.id}
@@ -10769,7 +10780,7 @@ export default function DashboardPage() {
                                   <AlertDialogFooter>
                                     <AlertDialogCancel>Cancel</AlertDialogCancel>
                                     <AlertDialogAction
-                                      onClick={() => { void (filmsCategory === 'final' ? deleteCardConfirmed(job.id) : handleDeleteArchiveJob(job.id)) }}
+                                      onClick={() => { void (filmsCategory === 'final' ? deleteCardConfirmed(job.id) : deleteCard(job.id)) }}
                                       className="bg-rose-600 text-white hover:bg-rose-700"
                                     >
                                       Delete
@@ -10841,6 +10852,7 @@ export default function DashboardPage() {
 
 
       <div ref={previewHeaderRef} className="fixed left-1/2 top-[3.25rem] z-50 flex max-w-[calc(100vw-1rem)] -translate-x-1/2 items-center gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:top-5">
+      <CreditBalanceChip onOpenAccountCenter={() => setIsAccountCenterOpen(true)} />
       {(() => {
         const hasReadyClips = playableSequenceClips.length > 0 && !isAutoFilming
         return (
@@ -10997,10 +11009,10 @@ export default function DashboardPage() {
       ) : (
         <button
           type="button"
-          onClick={() => musicFileInputRef.current?.click()}
+          onClick={handleMusicButtonClick}
           className="flex h-9 max-w-[220px] items-center gap-1.5 rounded-md border border-action-yellow/40 bg-action-yellow/[0.08] px-3 text-xs uppercase tracking-[0.18em] text-action-yellow transition hover:border-action-yellow-strong/60 hover:bg-action-yellow/[0.15] hover:text-action-yellow-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action-yellow/55 focus-visible:ring-offset-2 focus-visible:ring-offset-background active:bg-action-yellow/20"
           aria-label="Add soundtrack"
-          title="Upload a music file as soundtrack for the Final Film"
+          title="Add a soundtrack — upload a file or pick one from Storage › Audio"
         >
           <Music className="h-[14px] w-[14px]" aria-hidden="true" />
           <span className="hidden xl:inline">Music</span>
@@ -11292,6 +11304,69 @@ export default function DashboardPage() {
 
 
 
+
+      {/* Soundtrack source chooser (Audit #18): upload a new file, or pick a
+          track already saved in Storage › Audio. */}
+      <Dialog open={isMusicSourceOpen} onOpenChange={setIsMusicSourceOpen}>
+        <DialogContent className="max-h-[85vh] overflow-y-auto border-border bg-background text-foreground sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Add soundtrack</DialogTitle>
+            <DialogDescription>
+              Upload a music file, or use a track you already saved in Storage › Audio.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
+            <button
+              type="button"
+              onClick={() => { setIsMusicSourceOpen(false); musicFileInputRef.current?.click() }}
+              className="flex w-full items-center gap-2 rounded-md border border-action-yellow/40 bg-action-yellow/[0.08] px-3 py-2.5 text-sm font-medium text-action-yellow transition hover:bg-action-yellow/[0.15]"
+            >
+              <Music className="h-4 w-4" aria-hidden="true" />
+              Upload a music file
+            </button>
+            <div>
+              <p className="mb-2 text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+                From Storage › Audio
+              </p>
+              {(() => {
+                const tracks = archiveAudio.filter((a) => a.kind === 'music')
+                if (archiveLoading && tracks.length === 0) {
+                  return (
+                    <p className="flex items-center gap-2 text-xs text-muted-foreground">
+                      <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> Loading your saved audio…
+                    </p>
+                  )
+                }
+                if (tracks.length === 0) {
+                  return <p className="text-xs text-muted-foreground">No saved music yet — uploads you make are saved here automatically.</p>
+                }
+                return (
+                  <ul className="divide-y divide-border rounded-md border border-border">
+                    {tracks.map((a) => (
+                      <li key={a.id} className="flex items-center gap-3 px-3 py-2">
+                        <Music2 className="h-4 w-4 shrink-0 text-action-emerald" aria-hidden="true" />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-medium text-foreground/90" title={a.name ?? undefined}>
+                            {a.name || 'Music'}
+                          </p>
+                          <p className="text-[11px] text-muted-foreground tabular-nums">{formatCreatedAt(a.created_at)}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => { void handlePickStorageMusic(a) }}
+                          className="shrink-0 rounded-full border border-action-emerald/40 bg-action-emerald/[0.08] px-3 py-1 text-xs font-medium text-action-emerald transition hover:bg-action-emerald/[0.15]"
+                        >
+                          Use
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )
+              })()}
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={isMusicDialogOpen} onOpenChange={setIsMusicDialogOpen}>
         {/* max-h + scroll: this dialog is taller than short viewports; without
@@ -12549,6 +12624,14 @@ export default function DashboardPage() {
         <div className="mt-4">
           <p className="text-xs font-medium text-muted-foreground">Saved videos</p>
           <h2 className="text-sm font-semibold text-foreground">Your library</h2>
+          <input
+            type="search"
+            value={libraryQuery}
+            onChange={(e) => setLibraryQuery(e.target.value)}
+            placeholder="Search by name or date…"
+            aria-label="Search your library"
+            className="mt-2 h-8 w-full rounded-full border border-border bg-surface-2 px-3 text-xs text-foreground placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action-emerald/50"
+          />
         </div>
 
         <div className="mt-3 flex-1 overflow-y-auto pr-1">
@@ -12680,6 +12763,25 @@ export default function DashboardPage() {
                            </DropdownMenu>
                           </>
                         ) : null}
+                        {variant === 'draft' && display?.kind === 'video' && display.video.storage_path ? (
+                          <button
+                            type="button"
+                            disabled={downloadingId === video.id}
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              void downloadAsMp4(video.id, display.video.storage_path, 'draft')
+                            }}
+                            aria-label="Download draft video"
+                            title="Download draft (MP4)"
+                            className="grid h-8 min-w-8 shrink-0 place-items-center rounded-full border border-action-emerald/20 px-1.5 text-action-emerald/70 transition hover:border-action-emerald/50 hover:bg-action-emerald/10 hover:text-action-emerald disabled:opacity-60"
+                          >
+                            {downloadingId === video.id ? (
+                              <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Download className="h-4 w-4" aria-hidden="true" />
+                            )}
+                          </button>
+                        ) : null}
                         {(() => {
                           const audio = projectAudio[video.id]
                           const hasAny = Boolean(audio?.music || audio?.voiceover)
@@ -12791,8 +12893,8 @@ export default function DashboardPage() {
                               event.stopPropagation()
                               reopenFinalAsDraft(video)
                             }}
-                            aria-label="Reopen for editing"
-                            title="Reopen for editing"
+                            aria-label="Reopen as new draft"
+                            title="Reopen as new draft — copies this film's project into a new draft; the final film stays unchanged"
                             className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-accent-warm/20 text-accent-warm/70 transition hover:border-accent-warm/50 hover:bg-accent-warm/10 hover:text-accent-warm"
                           >
                             <Pencil className="h-4 w-4" aria-hidden="true" />
@@ -12833,14 +12935,21 @@ export default function DashboardPage() {
               )
             }
 
-            if (finalizedItems.length === 0 && draftItems.length === 0) {
+            const visibleFinalizedItems = filterLibraryItems(finalizedItems, libraryQuery)
+            const visibleDraftItems = filterLibraryItems(draftItems, libraryQuery)
+
+            if (visibleFinalizedItems.length === 0 && visibleDraftItems.length === 0) {
               return (
                 <div className="grid h-full place-items-center rounded-2xl border border-dashed border-border px-5 text-center">
                   <div>
                     <Library className="mx-auto h-8 w-8 text-muted-foreground" aria-hidden="true" />
-                    <p className="mt-3 text-sm font-medium text-foreground/80">No saved videos yet</p>
+                    <p className="mt-3 text-sm font-medium text-foreground/80">
+                      {libraryQuery.trim() ? 'No videos match your search' : 'No saved videos yet'}
+                    </p>
                     <p className="mt-2 text-xs leading-5 text-muted-foreground">
-                      Approve a render from the right panel to keep it here.
+                      {libraryQuery.trim()
+                        ? 'Try a different name or date.'
+                        : 'Approve a render from the right panel to keep it here.'}
                     </p>
                   </div>
                 </div>
@@ -12853,18 +12962,18 @@ export default function DashboardPage() {
                   <div className="flex items-center gap-2">
                     <h3 className="text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">Final videos</h3>
                     <span className="grid h-5 min-w-5 place-items-center rounded-full border border-border px-1.5 text-[10px] font-semibold text-foreground/80">
-                      {finalizedItems.length}
+                      {visibleFinalizedItems.length}
                     </span>
-                    {finalizedItems.length > 0 ? (
+                    {visibleFinalizedItems.length > 0 ? (
                       <div className="ml-auto flex items-center gap-1.5">
                         {finalSelectMode ? (
                           <>
                             <button
                               type="button"
-                              onClick={() => setSelectedFinalIds((prev) => prev.size === finalizedItems.length ? new Set() : new Set(finalizedItems.map((v) => v.id)))}
+                              onClick={() => setSelectedFinalIds((prev) => prev.size === visibleFinalizedItems.length ? new Set() : new Set(visibleFinalizedItems.map((v) => v.id)))}
                               className="rounded-full border border-border px-2 py-1 text-[10px] font-semibold text-foreground/80 transition hover:border-border hover:text-foreground"
                             >
-                              {selectedFinalIds.size === finalizedItems.length ? 'Deselect all' : 'Select all'}
+                              {selectedFinalIds.size === visibleFinalizedItems.length ? 'Deselect all' : 'Select all'}
                             </button>
                             <button
                               type="button"
@@ -12898,13 +13007,13 @@ export default function DashboardPage() {
                       </div>
                     ) : null}
                   </div>
-                  {finalizedItems.length === 0 ? (
+                  {visibleFinalizedItems.length === 0 ? (
                     <p className="rounded-xl border border-dashed border-border px-3 py-3 text-[11px] text-muted-foreground">
                       No final videos yet. Use Final Film to merge clips.
                     </p>
                   ) : (
                     <div className="grid gap-3">
-                      {finalizedItems.map((v) => renderCard(v, 'final'))}
+                      {visibleFinalizedItems.map((v) => renderCard(v, 'final'))}
                     </div>
                   )}
                 </section>
@@ -12913,18 +13022,18 @@ export default function DashboardPage() {
                   <div className="flex items-center gap-2">
                     <h3 className="text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">Drafts</h3>
                     <span className="grid h-5 min-w-5 place-items-center rounded-full border border-border px-1.5 text-[10px] font-semibold text-foreground/80">
-                      {draftItems.length}
+                      {visibleDraftItems.length}
                     </span>
-                    {draftItems.length > 0 ? (
+                    {visibleDraftItems.length > 0 ? (
                       <div className="ml-auto flex items-center gap-1.5">
                         {draftSelectMode ? (
                           <>
                             <button
                               type="button"
-                              onClick={() => setSelectedDraftIds((prev) => prev.size === draftItems.length ? new Set() : new Set(draftItems.map((v) => v.id)))}
+                              onClick={() => setSelectedDraftIds((prev) => prev.size === visibleDraftItems.length ? new Set() : new Set(visibleDraftItems.map((v) => v.id)))}
                               className="rounded-full border border-border px-2 py-1 text-[10px] font-semibold text-foreground/80 transition hover:border-border hover:text-foreground"
                             >
-                              {selectedDraftIds.size === draftItems.length ? 'Deselect all' : 'Select all'}
+                              {selectedDraftIds.size === visibleDraftItems.length ? 'Deselect all' : 'Select all'}
                             </button>
                             <button
                               type="button"
@@ -12958,13 +13067,13 @@ export default function DashboardPage() {
                       </div>
                     ) : null}
                   </div>
-                  {draftItems.length === 0 ? (
+                  {visibleDraftItems.length === 0 ? (
                     <p className="rounded-xl border border-dashed border-border px-3 py-3 text-[11px] text-muted-foreground">
                       No drafts. Saved clips that aren't merged yet show here.
                     </p>
                   ) : (
                     <div className="grid gap-3">
-                      {draftItems.map((v) => renderCard(v, 'draft'))}
+                      {visibleDraftItems.map((v) => renderCard(v, 'draft'))}
                     </div>
                   )}
                 </section>
@@ -12985,9 +13094,16 @@ export default function DashboardPage() {
         onSubmit={(e) => {
           e.preventDefault()
           if (isSubmitting || hasUploadingFiles || isEnhancingPrompt) return
-          if (submitConfirmedRef.current || dontAskCost) {
+          if (submitConfirmedRef.current) {
             submitConfirmedRef.current = false
             void handleSubmit({ preventDefault: () => {} } as FormEvent<HTMLFormElement>)
+            return
+          }
+          // Money guard (Audit #3): never open the cost confirm for a job
+          // that cannot be submitted — an empty prompt with no start frame
+          // must not reach a spend prompt. Surface the reason instead.
+          if (!canSubmit) {
+            setComposerError(blockedReason ?? 'Add a prompt and Start/End frames before rendering.')
             return
           }
           setConfirmCostOpen(true)
@@ -13936,6 +14052,21 @@ export default function DashboardPage() {
         <div className="fixed bottom-4 left-1/2 z-30 flex w-[min(96rem,calc(100vw-2rem))] -translate-x-1/2 items-center justify-center gap-2 rounded-[22px] border border-border bg-surface/95 p-4 text-center text-xs text-muted-foreground shadow-[0_22px_70px_rgba(0,0,0,0.48)] backdrop-blur-xl sm:bottom-[clamp(1rem,4.8vh,3.4rem)] sm:w-[min(96rem,calc(100vw-56rem))]">
           <Lock className="h-3.5 w-3.5" aria-hidden="true" />
           <span>This final video is read-only. Use Start over to create a new project.</span>
+          {(() => {
+            const finalVideo = selectedProjectId
+              ? mergedEntries.find((v) => v.id === selectedProjectId)
+              : undefined
+            if (!finalVideo) return null
+            return (
+              <button
+                type="button"
+                onClick={() => reopenFinalAsDraft(finalVideo)}
+                className="ml-2 shrink-0 rounded-full border border-border bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground transition hover:opacity-90"
+              >
+                Reopen as new draft
+              </button>
+            )
+          })()}
         </div>
       )}
 
@@ -14155,6 +14286,15 @@ export default function DashboardPage() {
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-2.5 rounded-lg border border-border bg-surface-2 p-4 text-sm">
+            <div className="flex items-start justify-between gap-4">
+              <span className="shrink-0 text-muted-foreground">Making</span>
+              <span className="text-right font-semibold">
+                {isTextToVideo ? 'Text to Video' : 'Image to Video'}
+                {promptText.trim()
+                  ? <> — &ldquo;{promptText.trim().length > 80 ? `${promptText.trim().slice(0, 80)}…` : promptText.trim()}&rdquo;</>
+                  : null}
+              </span>
+            </div>
             <div className="flex items-center justify-between">
               <span className="text-muted-foreground">Model</span>
               <span className="font-semibold">{selectedModel.label}</span>
@@ -14180,22 +14320,6 @@ export default function DashboardPage() {
               </span>
             </div>
           </div>
-          <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
-            <input
-              type="checkbox"
-              className="h-3.5 w-3.5 accent-amber-300"
-              checked={dontAskCost}
-              onChange={(e) => {
-                const v = e.target.checked
-                setDontAskCost(v)
-                if (typeof window !== 'undefined') {
-                  if (v) window.sessionStorage.setItem('ui:skip-cost-confirm', '1')
-                  else window.sessionStorage.removeItem('ui:skip-cost-confirm')
-                }
-              }}
-            />
-            Don&apos;t ask again this session
-          </label>
           <DialogFooter className="gap-2 sm:gap-2">
             <button
               type="button"

@@ -8,6 +8,7 @@ import { request } from '@/core/api/client'
 import { useToast } from '@/hooks/use-toast'
 import { cn } from '@/lib/utils'
 import { REVIEW_LANGS, isRtlLang } from '@/modules/generator-ui/lib/scenarioReview'
+import { buildScenarioSeed, type ScenarioBusinessContext } from '@/modules/generator-ui/lib/scenarioSeed'
 import { useDocumentLanguage } from '@/modules/generator-ui/hooks/useDocumentLanguage'
 import {
   getOccasionsForDate,
@@ -98,6 +99,32 @@ export default function CalendarInfoDialog({ open, onOpenChange, onApplyPrompt, 
   const [scenarioCache, setScenarioCache] = useState<Record<string, string>>({})
   const [scenarioLoading, setScenarioLoading] = useState(false)
   const [scenarioError, setScenarioError] = useState<string | null>(null)
+  // Business profile context for scenarios (Audit #19): loaded once when the
+  // dialog opens; scenarios are generated FOR this business, not generic.
+  const [businessContext, setBusinessContext] = useState<ScenarioBusinessContext | null>(null)
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    void (async () => {
+      try {
+        const { data: userData } = await supabase.auth.getUser()
+        const uid = userData?.user?.id
+        if (!uid) return
+        const { data } = await supabase
+          .from('generator_business_profiles')
+          .select('business_info, contact_phone, contact_address')
+          .eq('user_id', uid)
+          .maybeSingle()
+        if (cancelled || !data) return
+        setBusinessContext({
+          businessInfo: data.business_info ?? null,
+          contactPhone: data.contact_phone ?? null,
+          contactAddress: data.contact_address ?? null,
+        })
+      } catch { /* profile is an enhancement; scenarios still work without it */ }
+    })()
+    return () => { cancelled = true }
+  }, [open ])
   const { toast } = useToast()
   useDocumentLanguage(lang, open)
 
@@ -278,7 +305,13 @@ export default function CalendarInfoDialog({ open, onOpenChange, onApplyPrompt, 
     setScenarioError(null)
     try {
       const about = detailCache[detailKey(occ)]?.whatItIs ?? ''
-      const seed = `A cinematic ${durationSeconds}-second scene about "${occ.title}" (${occ.category}). ${about}`.trim()
+      const seed = buildScenarioSeed({
+        occasionTitle: occ.title,
+        category: occ.category,
+        about,
+        durationSeconds,
+        business: businessContext,
+      })
       const { data, error: fnError } = await supabase.functions.invoke('enhance-prompt', {
         body: { prompt: seed, mode: 'silent' },
       })

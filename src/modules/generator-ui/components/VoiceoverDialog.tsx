@@ -38,6 +38,7 @@ import {
   voicesForGender,
   type VoiceGender,
 } from '@/modules/generator-ui/lib/voiceCatalog'
+import { VOICEOVER_COST_NOTE } from '@/modules/generator-ui/lib/generationCostNotes'
 
 type Gender = VoiceGender
 type Tone =
@@ -1136,6 +1137,8 @@ export function VoiceoverDialog({
           </div>
 
 
+
+          <p className="text-[11px] leading-snug text-muted-foreground">{VOICEOVER_COST_NOTE}</p>
 
           <Button
             type="button"

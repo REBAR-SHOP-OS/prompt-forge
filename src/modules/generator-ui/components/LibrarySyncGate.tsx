@@ -7,6 +7,7 @@ import LoadingScreen from "@/core/ui/LoadingScreen";
 import {
   hasUsableLocalLibraryCache,
   hydrateLibraryFromServer,
+  resetLocalLibraryCache,
   resolveLibraryConflictWithLocal,
   resolveLibraryConflictWithServer,
   startLibrarySync,
@@ -233,18 +234,40 @@ export default function LibrarySyncGate({ children }: { children: ReactNode }) {
         <div className="max-w-md space-y-4 text-center" role="alert">
           <h1 className="text-xl font-semibold text-foreground">Library unavailable</h1>
           <p className="text-sm text-muted-foreground">{message}</p>
-          <button
-            type="button"
-            className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground"
-            onClick={() => {
-              if (retryRequestedRef.current) return;
-              retryRequestedRef.current = true;
-              setStatus("loading");
-              setRetryNonce((value) => value + 1);
-            }}
-          >
-            Retry
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground"
+              onClick={() => {
+                if (retryRequestedRef.current) return;
+                retryRequestedRef.current = true;
+                setStatus("loading");
+                setRetryNonce((value) => value + 1);
+              }}
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              className="rounded-md border border-border px-4 py-2 text-sm font-medium text-foreground"
+              onClick={() => {
+                if (!userId) return;
+                // The discard is explicit, never silent: the server copy is
+                // kept and reloaded; only this device's cache goes away.
+                const confirmed = window.confirm(
+                  "Reset this device's cache? Your server copy is kept and will be reloaded. Local unsynced layout on this device will be discarded.",
+                );
+                if (!confirmed) return;
+                if (!resetLocalLibraryCache(userId)) return;
+                if (retryRequestedRef.current) return;
+                retryRequestedRef.current = true;
+                setStatus("loading");
+                setRetryNonce((value) => value + 1);
+              }}
+            >
+              Reset this device's cache and reload
+            </button>
+          </div>
         </div>
       </div>
     );
