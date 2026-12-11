@@ -1,4 +1,4 @@
-name: Agent PR labels and full auto-merge
+﻿name: Agent PR labels and full auto-merge
 
 on:
   issue_comment:
@@ -12,12 +12,18 @@ on:
       - reopened
       - synchronize
       - converted_to_draft
+      - ready_for_review
       - labeled
       - unlabeled
+      - edited
   pull_request_review:
     types:
       - submitted
       - dismissed
+  pull_request_review_thread:
+    types:
+      - resolved
+      - unresolved
   check_suite:
     types:
       - completed
@@ -133,7 +139,7 @@ jobs:
             fi
           }
 
-          PR_JSON="$(gh pr view "$PR" --repo "$REPO" --json author,headRefName,headRefOid,headRepository,isDraft,labels,mergeable,title,url)"
+          PR_JSON="$(gh pr view "$PR" --repo "$REPO" --json author,changedFiles,headRefName,headRefOid,headRepository,isDraft,labels,mergeable,title,url)"
           echo "$PR_JSON" | jq .
 
           author="$(echo "$PR_JSON" | jq -r '.author.login')"
@@ -202,7 +208,7 @@ jobs:
             exit 0
           fi
 
-          if echo ",$labels," | grep -Eq ",(do-not-merge|blocked|hold|needs-owner),"; then
+          if echo ",$labels," | grep -Eq ",(do-not-merge|blocked|hold|needs-owner|no-automerge|needs-sattar|high-risk|production|security|database|auth|payments|website-live|secrets),"; then
             add_label "status:blocked"
             echo "::notice::Blocked/hold label present; not eligible for auto-merge."
             disarm_auto_merge
@@ -210,13 +216,146 @@ jobs:
           fi
 
           if [ "$draft" = "true" ]; then
-            echo "Agent PR is draft; marking ready for review before evaluating auto-merge."
-            gh pr ready "$PR" --repo "$REPO" || true
+            echo "::notice::PR is draft; not eligible for auto-merge until a human marks it ready (policy gate 3 ╬ô├ç├╢ this workflow never un-drafts)."
+            disarm_auto_merge
+            exit 0
           fi
 
           if [ "$mergeable" != "MERGEABLE" ]; then
             add_label "status:blocked"
             echo "::notice::PR mergeability is $mergeable; not eligible for auto-merge."
+            disarm_auto_merge
+            exit 0
+          fi
+
+          # ---- Cure A policy gates (.github/copilot-instructions.md governs) ----
+          # Gate 1+12: the safe-automerge label must be present, and it must not
+          # have been added by the PR author (no self-arming).
+          # Use exact JSON match — never comma-flatten labels (P3: a label like
+          # "safe-automerge,decoy" must not pass the grep).
+          if ! echo "$PR_JSON" | jq -e '[.labels[].name] | index("safe-automerge") != null' >/dev/null 2>&1; then
+            echo "::notice::No safe-automerge label; not eligible for auto-merge (policy gate 1)."
+            disarm_auto_merge
+            exit 0
+          fi
+          label_actor="$(gh api --paginate "repos/$REPO/issues/$PR/events?per_page=100" | jq -s 'add' | jq -r '[.[] | select(.event == "labeled") | select(.label.name == "safe-automerge")] | last | .actor.login // ""')"
+          pr_author="$(echo "$PR_JSON" | jq -r '.author.login')"
+          # P3: reject missing provenance (fail closed). If we cannot determine
+          # who added the safe-automerge label, block the merge.
+          # P3: canonicalize bot identities before provenance comparison.
+          # The PR author API returns "app/rebar-agent-bot" while event
+          # actors return "rebar-agent-bot[bot]"; raw comparison treats the
+          # same bot as different and permits self-arming.
+          canonicalize() {
+            printf '%s' "$1" | sed 's/^app\///; s/\[bot\]$//'
+          }
+          label_actor_canon="$(canonicalize "$label_actor")"
+          pr_author_canon="$(canonicalize "$pr_author")"
+
+          if [ -z "$label_actor" ]; then
+            add_label "status:blocked"
+            echo "::notice::Cannot determine who added the safe-automerge label; missing provenance blocks auto-merge (policy gate 12)."
+            disarm_auto_merge
+            exit 0
+          fi
+          if [ "$label_actor_canon" = "$pr_author_canon" ]; then
+            add_label "status:blocked"
+            echo "::notice::safe-automerge was added by the PR author ($label_actor, canonicalized matches $pr_author); self-arming is not eligible (policy gate 12)."
+            disarm_auto_merge
+            exit 0
+          fi
+
+          # Gates 7+8: path scoping. Blocked paths always override safe paths.
+          # Evaluate BOTH original and destination paths for renamed files
+          # (gh pr diff --name-only only returns destination paths).
+          changed_files_json="$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" | jq -s 'add')"
+          # P2: reject incomplete changed-file enumerations. GitHub's pull
+          # files endpoint caps at 3,000 entries even with --paginate. An
+          # author can place 3,000 allowed docs/** files before a blocked
+          # supabase/** change, so both path predicates pass and the blocked
+          # file can auto-merge. Compare the returned count with the PR's
+          # total changed-file count and FAIL CLOSED on any mismatch.
+          api_file_count="$(echo "$changed_files_json" | jq -r 'length')"
+          pr_file_count="$(echo "$PR_JSON" | jq -r '.changedFiles // "0"')"
+          if [ "$api_file_count" != "$pr_file_count" ]; then
+            add_label "status:blocked"
+            echo "::notice::Changed-file enumeration incomplete (API returned $api_file_count files, PR reports $pr_file_count); cannot verify path scoping — blocking auto-merge (policy gate 8)."
+            disarm_auto_merge
+            exit 0
+          fi
+          changed_files="$(echo "$changed_files_json" | jq -r '[.[] | .filename] | .[]')"
+          renamed_origins="$(echo "$changed_files_json" | jq -r '[.[] | select(.previous_filename != null) | .previous_filename] | .[]')"
+          all_paths="$(printf '%s\n%s\n' "$changed_files" "$renamed_origins")"
+
+          blocked_hit="$(printf '%s\n' "$all_paths" | grep -E '^(supabase/|\.github/workflows/|\.github/CODEOWNERS$|\.github/copilot-instructions\.md$|docs/team/)|(^|/)(migrations|secrets|auth|rls|payment|checkout|woocommerce|rfq|email|send-email|quickbooks|accounting)/|(^|/)\.env' | head -1 || true)"
+          if [ -n "$blocked_hit" ]; then
+            add_label "status:blocked"
+            echo "::notice::Blocked path changed ($blocked_hit); not eligible for auto-merge — Sattar manual review and manual merge required (policy gate 8)."
+            disarm_auto_merge
+            exit 0
+          fi
+          unsafe_hit="$(printf '%s\n' "$all_paths" | grep -vE '^(docs/|tests/|README\.md$|src/.*\.(test|spec)\.[^.]+$)' | head -1 || true)"
+          if [ -n "$unsafe_hit" ]; then
+            add_label "status:blocked"
+            echo "::notice::Changed file is outside the safe paths ($unsafe_hit); not eligible for auto-merge (policy gate 7)."
+            disarm_auto_merge
+            exit 0
+          fi
+
+          # Gates 9+10: the PR body must carry POPULATED validation evidence
+          # and a rollback command. The template section headers alone are not
+          # enough — there must be real content beyond the placeholders.
+          pr_body="$(gh pr view "$PR" --repo "$REPO" --json body --jq '.body // ""')"
+          # Extract content after the Validation Evidence header, stopping at the
+          # next ## header or end of body. Then strip bullets, whitespace, and
+          # template placeholder lines to see if real content remains.
+          val_section="$(printf '%s' "$pr_body" | sed -n '/## 4\. Validation Evidence/,/## /p' | sed '1d' | sed '$ { /^## /d; }')"
+          val_content="$(printf '%s' "$val_section" | sed 's/^[-*]//g; s/^[[:space:]]*//; s/[[:space:]]*$//' | grep -vE '^[[:space:]]*$' | grep -viE '^(local checks|github checks|preview|known failing|manual test notes):?[[:space:]]*$' | head -c 500)" || true
+          # Extract content after the Rollback header similarly.
+          rollback_section="$(printf '%s' "$pr_body" | sed -n '/## 5\. Rollback/,/## /p' | sed '1d' | sed '$ { /^## /d; }')"
+          rollback_content="$(printf '%s' "$rollback_section" | sed 's/^[-*]//g; s/^[[:space:]]*//; s/[[:space:]]*$//' | grep -vE '^[[:space:]]*$' | grep -viE '^(code rollback|data rollback|deployment rollback):?[[:space:]]*$' | head -c 500)" || true
+          if [ -z "$val_content" ] || [ -z "$rollback_content" ]; then
+            add_label "status:blocked"
+            echo "::notice::PR body validation or rollback sections are empty or only contain template placeholders; not eligible for auto-merge (policy gates 9-10)."
+            disarm_auto_merge
+            exit 0
+          fi
+
+          # Gate 6+11: a human approval at the exact head ╬ô├ç├╢ Sattar's own login.
+          # (An approval by the PR author never counts; bot reviews are the
+          # separate evidence gate below, not this one.)
+          human_ok="$(gh api --paginate "repos/$REPO/pulls/$PR/reviews?per_page=100" | jq -s 'add' | jq -r --arg sha "$head_sha" '[.[] | select(.user.login == "rebarshop-24") | select(.commit_id == $sha)] | last | .state // ""')"
+          if [ "$human_ok" != "APPROVED" ]; then
+            add_label "status:review-needed"
+            echo "::notice::No human approval from Sattar at head $head_sha; not eligible for auto-merge (policy gate 6)."
+            disarm_auto_merge
+            exit 0
+          fi
+
+          # Gate 5: no unresolved conversations. Every page of review
+          # threads is checked: the connection is walked by cursor and
+          # the unresolved counts are summed across all pages.
+          # P2 fix: on the first request omit the cursor variable entirely so
+          # GraphQL receives after:null; only pass endCursor on subsequent
+          # pages. Using -f with an empty string sends after:"" which is an
+          # invalid cursor and causes the whole gate to fail closed.
+          unresolved=0
+          cursor=""
+          while :; do
+            if [ -z "$cursor" ]; then
+              page="$(gh api graphql -f query='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){pageInfo{hasNextPage endCursor} nodes{isResolved}}}}}' -f owner="${REPO%%/*}" -f name="${REPO##*/}" -F number="$PR" 2>/dev/null)" || { unresolved=fail; break; }
+            else
+              page="$(gh api graphql -f query='query($owner:String!,$name:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{isResolved}}}}}' -f owner="${REPO%%/*}" -f name="${REPO##*/}" -F number="$PR" -f cursor="$cursor" 2>/dev/null)" || { unresolved=fail; break; }
+            fi
+            page_count="$(echo "$page" | jq -r '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved == false)] | length' 2>/dev/null)" || { unresolved=fail; break; }
+            unresolved=$((unresolved + page_count))
+            has_next="$(echo "$page" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage')"
+            [ "$has_next" = "true" ] || break
+            cursor="$(echo "$page" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.endCursor // ""')"
+          done
+          if [ "$unresolved" != "0" ]; then
+            add_label "status:review-needed"
+            echo "::notice::Unresolved review conversations remain ($unresolved); not eligible for auto-merge (policy gate 5)."
             disarm_auto_merge
             exit 0
           fi
