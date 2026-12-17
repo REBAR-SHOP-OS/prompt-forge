@@ -9739,11 +9739,11 @@ export default function DashboardPage() {
                     : "All audio — uploaded music and generated voiceovers"}
             </DialogDescription>
 
-            <div className="mt-3 inline-flex items-center gap-1 rounded-lg border border-border bg-accent/30 p-1">
+            <div className="mt-3 flex max-w-full items-center gap-1 overflow-x-auto rounded-lg border border-border bg-accent/30 p-1">
               <button
                 type="button"
                 onClick={() => setArchiveTab('films')}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition ${
                   archiveTab === 'films'
                     ? 'bg-accent/80 text-foreground'
                     : 'text-muted-foreground hover:text-foreground/90'
@@ -9756,7 +9756,7 @@ export default function DashboardPage() {
               <button
                 type="button"
                 onClick={() => setArchiveTab('images')}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition ${
                   archiveTab === 'images'
                     ? 'bg-accent/80 text-foreground'
                     : 'text-muted-foreground hover:text-foreground/90'
@@ -9769,7 +9769,7 @@ export default function DashboardPage() {
               <button
                 type="button"
                 onClick={() => setArchiveTab('audio')}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition ${
                   archiveTab === 'audio'
                     ? 'bg-accent/80 text-foreground'
                     : 'text-muted-foreground hover:text-foreground/90'
@@ -9782,7 +9782,7 @@ export default function DashboardPage() {
               <button
                 type="button"
                 onClick={() => setArchiveTab('products')}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition ${
                   archiveTab === 'products'
                     ? 'bg-accent/80 text-foreground'
                     : 'text-muted-foreground hover:text-foreground/90'
@@ -12435,7 +12435,7 @@ export default function DashboardPage() {
 
       <aside
         ref={previewLeftSidebarRef}
-        className={`fixed bottom-3 left-3 top-3 z-40 flex w-[min(24rem,calc(100vw-1.5rem))] flex-col rounded-[22px] border border-border bg-card p-3 shadow-[0_22px_70px_rgba(0,0,0,0.4)] backdrop-blur-xl transition duration-300 sm:bottom-5 sm:left-16 sm:top-5 sm:w-96 lg:w-[26rem] xl:w-[30rem] 2xl:w-[34rem] ${
+        className={`fixed bottom-3 left-16 top-3 z-40 flex w-[min(24rem,calc(100vw-5.5rem))] flex-col rounded-[22px] border border-border bg-card p-3 shadow-[0_22px_70px_rgba(0,0,0,0.4)] backdrop-blur-xl transition duration-300 sm:bottom-5 sm:left-16 sm:top-5 sm:w-96 lg:w-[26rem] xl:w-[30rem] 2xl:w-[34rem] ${
           isApprovedPanelOpen
             ? 'pointer-events-auto visible translate-x-0 opacity-100'
             : 'pointer-events-none invisible -translate-x-[calc(100%+1.25rem)] opacity-0'

@@ -279,7 +279,7 @@ export default function LibrarySyncGate({ children }: { children: ReactNode }) {
     <>
       {syncNotice ? (
         <div
-          className="fixed bottom-3 right-3 z-50 max-w-sm rounded-md border border-border bg-background/95 px-3 py-2 text-xs text-muted-foreground shadow-sm"
+          className="fixed inset-x-3 top-20 z-50 rounded-md border border-border bg-background/95 px-3 py-2 text-xs text-muted-foreground shadow-sm sm:inset-x-auto sm:bottom-3 sm:right-3 sm:top-auto sm:max-w-sm"
           role="status"
         >
           {syncNotice}
