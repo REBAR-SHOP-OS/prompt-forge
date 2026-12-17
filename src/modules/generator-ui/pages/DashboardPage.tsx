@@ -4661,6 +4661,17 @@ export default function DashboardPage() {
     }
   }, [lockedRatio, aspectRatio])
 
+  // Veo (flow) cannot render 1:1 — it silently becomes 16:9. If 1:1 is
+  // selected and the model switches to a flow model, move the selection to
+  // 16:9 (exactly what Veo would have rendered) instead of letting the
+  // downgrade ride silently. A chain locked to 1:1 keeps its lock (the
+  // effect above re-asserts it).
+  useEffect(() => {
+    if (selectedModel?.providerKey === 'flow' && aspectRatio === '1:1' && lockedRatio !== '1:1') {
+      setAspectRatio('16:9')
+    }
+  }, [selectedModel?.providerKey, aspectRatio, lockedRatio])
+
   // Right-panel display order: oldest first (chronological ASC), with manual drag-and-drop overrides.
   const displayedVideos = useMemo(() => {
     // Selected-project mode: HISTORY shows the snapshot of source clips that
@@ -12928,11 +12939,19 @@ export default function DashboardPage() {
               const active = aspectRatio === opt.value
               const isLocked = lockedRatio !== null && opt.value !== lockedRatio
               const isLockedActive = lockedRatio !== null && opt.value === lockedRatio
-              const lockTitle = isLocked
-                ? `Locked — this chain is ${lockedRatio}. Start Over to change aspect ratio.`
-                : isLockedActive
-                  ? `Locked to match the first clip in this chain (${lockedRatio}). Start Over to change.`
-                  : `${opt.label} — ${opt.hint}`
+              // Veo (flow) has no 1:1 — the backend silently renders 16:9 for
+              // it. Grey 1:1 out for flow models with the reason shown, the
+              // same treatment as the chain lock, so nobody can pick a
+              // silently-downgraded aspect.
+              const isVeoSquareBlocked = opt.value === '1:1' && selectedModel?.providerKey === 'flow'
+              const isDisabled = isLocked || isVeoSquareBlocked
+              const lockTitle = isVeoSquareBlocked
+                ? 'Veo does not support 1:1 — it would render as 16:9. Choose 9:16 or 16:9 for Veo.'
+                : isLocked
+                  ? `Locked — this chain is ${lockedRatio}. Start Over to change aspect ratio.`
+                  : isLockedActive
+                    ? `Locked to match the first clip in this chain (${lockedRatio}). Start Over to change.`
+                    : `${opt.label} — ${opt.hint}`
               const Icon = opt.icon
               return (
                 <button
@@ -12940,10 +12959,10 @@ export default function DashboardPage() {
                   type="button"
                   role="radio"
                   aria-checked={active}
-                  aria-disabled={isLocked}
-                  disabled={isLocked}
+                  aria-disabled={isDisabled}
+                  disabled={isDisabled}
                   onClick={() => {
-                    if (isLocked) return
+                    if (isDisabled) return
                     setAspectRatio(opt.value)
                     if (selectedProduct && canRestageProductStartFrame()) {
                       setUploadTarget('Start')
@@ -12955,7 +12974,7 @@ export default function DashboardPage() {
                     active
                       ? 'bg-foreground text-background'
                       : 'text-muted-foreground hover:text-foreground/90'
-                  } ${isLocked ? 'opacity-40 cursor-not-allowed pointer-events-none' : ''}`}
+                  } ${isDisabled ? 'opacity-40 cursor-not-allowed pointer-events-none' : ''}`}
                 >
                   <Icon className="h-3 w-3" aria-hidden="true" />
                   <span>{opt.label}</span>
