@@ -3423,6 +3423,14 @@ export default function DashboardPage() {
     'recording' | 'encoding' | 'uploading' | 'finalizing' | null
   >(null)
   const mergeAbortRef = useRef<AbortController | null>(null)
+  // Synchronous in-flight guard for handleMergeAllVideos. The isMerging
+  // state check alone is stale-readable: a second invocation (double-click,
+  // or the scenario auto-assemble racing a manual Final Film) that starts
+  // before the state flush still reads isMerging=false and runs a second
+  // full merge, minting a duplicate "Final Film" Library entry minutes
+  // later when it completes. A ref flips synchronously, so the second
+  // invocation always sees the first. Cleared at every exit of the merge.
+  const mergeInFlightRef = useRef(false)
   // One-button "prompt + duration → auto multi-scene film" is running. Blocks a
   // second run and disables the composer's Make Full Film button while active.
   const [isAutoFilming, setIsAutoFilming] = useState(false)
@@ -8476,7 +8484,8 @@ export default function DashboardPage() {
   async function handleMergeAllVideos(): Promise<void>
   async function handleMergeAllVideos(approvedJobs: readonly JobDetail[]): Promise<void>
   async function handleMergeAllVideos(approvedJobs?: readonly JobDetail[]): Promise<void> {
-    if (isMerging) return
+    if (isMerging || mergeInFlightRef.current) return
+    mergeInFlightRef.current = true
     // Capture snapshots before resume (resume's setState won't reflect synchronously).
     const videoSnapshotForMerge = selectedProjectId
       ? (projectSourceJobs[selectedProjectId] ?? draftSourceJobs[selectedProjectId] ?? [])
@@ -8568,10 +8577,12 @@ export default function DashboardPage() {
     }
 
     if (eligibleClips.length < 1) {
+      mergeInFlightRef.current = false
       setVideoColumnMessage('Need at least 1 finished item (video or image) to finalize.')
       return
     }
     if (!userId) {
+      mergeInFlightRef.current = false
       setVideoColumnMessage('Sign in to merge videos.')
       return
     }
@@ -8585,6 +8596,7 @@ export default function DashboardPage() {
     const stopPipelineUi = () => {
       pipeline.finish()
       mergeAbortRef.current = null
+      mergeInFlightRef.current = false
       setIsMerging(false)
       setMergeProgress(0)
       setMergeStage(null)
@@ -9207,6 +9219,7 @@ export default function DashboardPage() {
     } finally {
       pipeline.finish()
       mergeAbortRef.current = null
+      mergeInFlightRef.current = false
       setIsMerging(false)
       setMergeProgress(0)
       setMergeStage(null)
