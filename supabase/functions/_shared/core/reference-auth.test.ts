@@ -148,8 +148,6 @@ describe("paid-render guards (source wiring)", () => {
     expect(svc).toContain("ctx.revalidateReferences");
     expect(gw).toContain("authorizeJobReferences(auth.userId, auth.authHeader, pollReferenceUrls)");
     expect(svc.match(/await guardedProviderStart\(input/g)?.length).toBe(3);
-    // Both local fallback loops (ComfyUI + OpenAI-compatible) guard each real POST.
-    expect(svc.match(/await runGuardedCreateAttempts\(/g)?.length).toBe(2);
     expect(svc).not.toMatch(/new Response\(null\)\)/);
   });
 

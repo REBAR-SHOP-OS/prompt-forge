@@ -9,7 +9,7 @@
 type ModelQualityTier = 'standard' | 'high' | 'best'
 type ModelCostTier = 'free' | 'low' | 'medium' | 'high'
 type GenerationMode = 't2v' | 'i2v'
-type ProviderKey = 'wan' | 'flow' | 'local'
+type ProviderKey = 'wan' | 'flow'
 
 interface ModelBadge {
   kind: 'recommended' | 'fast' | 'best-quality' | 'cost'
@@ -33,12 +33,6 @@ export interface ModelMeta {
    */
   costHint: string
   badges: ModelBadge[]
-  /**
-   * Whether this model requires a local video router. Local models are hidden
-   * by default; the picker surfaces them only when the router is confirmed
-   * reachable.
-   */
-  requiresLocalRouter: boolean
 }
 
 /** Full registry — always modify here, never inline in the picker. */
@@ -54,7 +48,6 @@ export const MODEL_REGISTRY: ModelMeta[] = [
     costTier: 'medium',
     costHint: '~$0.10/s',
     badges: [{ kind: 'fast', label: 'Fast' }],
-    requiresLocalRouter: false,
   },
   {
     id: 'flow-v1-pro',
@@ -67,7 +60,6 @@ export const MODEL_REGISTRY: ModelMeta[] = [
     costTier: 'high',
     costHint: '~$0.40/s',
     badges: [{ kind: 'best-quality', label: 'Best quality' }],
-    requiresLocalRouter: false,
   },
   {
     id: 'wan-i2v',
@@ -83,7 +75,6 @@ export const MODEL_REGISTRY: ModelMeta[] = [
       { kind: 'recommended', label: 'Recommended' },
       { kind: 'cost', label: 'Low cost' },
     ],
-    requiresLocalRouter: false,
   },
   {
     id: 'wan-t2v',
@@ -96,59 +87,6 @@ export const MODEL_REGISTRY: ModelMeta[] = [
     costTier: 'low',
     costHint: '~$0.15/clip',
     badges: [{ kind: 'cost', label: 'Low cost' }],
-    requiresLocalRouter: false,
-  },
-  {
-    id: 'local-wan21-i2v',
-    label: 'Local Wan 2.1 — Image to Video',
-    description: 'Runs on your local GPU router. No cloud cost.',
-    providerKey: 'local',
-    model: 'local/wan-2.1-i2v',
-    supports: ['i2v'],
-    qualityTier: 'standard',
-    costTier: 'free',
-    costHint: 'Free',
-    badges: [{ kind: 'cost', label: 'Free' }],
-    requiresLocalRouter: true,
-  },
-  {
-    id: 'local-wan21-t2v',
-    label: 'Local Wan 2.1 — Text to Video',
-    description: 'Runs on your local GPU router. No cloud cost.',
-    providerKey: 'local',
-    model: 'local/wan-2.1-t2v',
-    supports: ['t2v'],
-    qualityTier: 'standard',
-    costTier: 'free',
-    costHint: 'Free',
-    badges: [{ kind: 'cost', label: 'Free' }],
-    requiresLocalRouter: true,
-  },
-  {
-    id: 'local-ltx-i2v',
-    label: 'Local LTX — Image to Video',
-    description: 'Runs on your local GPU router. No cloud cost.',
-    providerKey: 'local',
-    model: 'local/ltx-video-i2v',
-    supports: ['i2v'],
-    qualityTier: 'standard',
-    costTier: 'free',
-    costHint: 'Free',
-    badges: [{ kind: 'cost', label: 'Free' }],
-    requiresLocalRouter: true,
-  },
-  {
-    id: 'local-ltx-t2v',
-    label: 'Local LTX — Text to Video',
-    description: 'Runs on your local GPU router. No cloud cost.',
-    providerKey: 'local',
-    model: 'local/ltx-video-t2v',
-    supports: ['t2v'],
-    qualityTier: 'standard',
-    costTier: 'free',
-    costHint: 'Free',
-    badges: [{ kind: 'cost', label: 'Free' }],
-    requiresLocalRouter: true,
   },
 ]
 
@@ -157,8 +95,6 @@ export const MODEL_REGISTRY: ModelMeta[] = [
 export interface ModelFilterOptions {
   /** Only include models that support this generation mode. */
   mode?: GenerationMode
-  /** When false (default) hide models that require the local router. */
-  localRouterReachable?: boolean
   /** Set of model ids that are currently confirmed unavailable/failed. */
   failedModelIds?: ReadonlySet<string>
 }
@@ -168,17 +104,15 @@ export interface ModelFilterOptions {
  * 1. Recommended badges first.
  * 2. Then by cost tier ascending (free → low → medium → high).
  *
- * Local models are hidden unless `localRouterReachable` is true.
  * Failed/unavailable models are excluded — callers should surface a single
  * fallback message explaining why instead of showing a broken option.
  */
 export function getAvailableModels(opts: ModelFilterOptions = {}): ModelMeta[] {
-  const { mode, localRouterReachable = false, failedModelIds = new Set() } = opts
+  const { mode, failedModelIds = new Set() } = opts
 
   const COST_ORDER: Record<ModelCostTier, number> = { free: 0, low: 1, medium: 2, high: 3 }
 
   return MODEL_REGISTRY.filter((m) => {
-    if (m.requiresLocalRouter && !localRouterReachable) return false
     if (failedModelIds.has(m.id)) return false
     if (mode && !m.supports.includes(mode)) return false
     return true

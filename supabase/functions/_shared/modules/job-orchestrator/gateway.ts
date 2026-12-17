@@ -33,7 +33,7 @@ export const JOB_ORCHESTRATOR_CONTRACT: DomainContractMeta = {
 } as const;
 
 const CreateJobSchema = z.object({
-  providerKey: z.enum(["wan", "flow", "local"]),
+  providerKey: z.enum(["wan", "flow"]),
   requestedModel: z.string().trim().min(1).max(100).optional(),
   clientRequestId: z.string().uuid().optional(),
   prompt: z.string().min(1).max(16000),
@@ -55,15 +55,14 @@ const MAX_PROVIDER_START_ATTEMPTS = 3;
 
 const SUPABASE_STORAGE_ORIGIN = new URL(getEnv("SUPABASE_URL")).origin;
 
-// Local video routers (ComfyUI/Wan/LTX on the RTX box) often return the clip
-// inline as a `data:video/mp4;base64,...` URL instead of a hosted link. Storing
-// that multi-MB string in the asset row bloats the DB and the preview fails to
-// load it. Decode such payloads once and upload to our video bucket, returning a
-// real URL — mirroring the Veo download/re-upload path. Non-data URLs pass
-// through unchanged.
+// A provider can return the clip inline as a `data:video/mp4;base64,...` URL
+// instead of a hosted link. Storing that multi-MB string in the asset row
+// bloats the DB and the preview fails to load it. Decode such payloads once
+// and upload to our video bucket, returning a real URL — mirroring the Veo
+// download/re-upload path. Non-data URLs pass through unchanged.
 // Persist a completed video into our own durable storage so playback never
 // breaks when a provider's temporary URL expires.
-//   - data:        -> decode + upload (local-LLM router path)
+//   - data:        -> decode + upload
 //   - our storage  -> return as-is (already durable; no needless re-copy)
 //   - http(s) other -> download provider bytes + re-host, with a safe fallback
 //                      to the original URL if the download/upload fails (so a
@@ -73,10 +72,10 @@ async function materializeVideoUrl(
   userId: string,
   videoUrl: string,
 ): Promise<string> {
-  // 1) Local-LLM router data URLs — decode and upload.
+  // 1) Inline data URLs — decode and upload.
   if (videoUrl.startsWith("data:")) {
     const match = videoUrl.match(/^data:([^;,]+)?(;base64)?,(.*)$/s);
-    if (!match) throw new Error("Local router returned an unparseable data URL");
+    if (!match) throw new Error("Provider returned an unparseable data URL");
     const contentType = match[1] || "video/mp4";
     const isBase64 = Boolean(match[2]);
     const rawData = match[3] ?? "";
@@ -91,13 +90,13 @@ async function materializeVideoUrl(
     }
 
     const ext = contentType.includes("webm") ? "webm" : "mp4";
-    const path = `${userId}/local-${crypto.randomUUID()}.${ext}`;
+    const path = `${userId}/data-${crypto.randomUUID()}.${ext}`;
     const { error: upErr } = await svc.storage
       .from("merged-videos")
       .upload(path, bytes, { contentType, upsert: false });
     if (upErr) {
-      logError("local video upload failed", { error: upErr.message, path });
-      throw new Error(`Local video upload failed: ${upErr.message}`);
+      logError("data-url video upload failed", { error: upErr.message, path });
+      throw new Error(`Video upload failed: ${upErr.message}`);
     }
     // Persist a bucket-relative path (not a getPublicUrl() result): the
     // merged-videos bucket is now PRIVATE, so a `/object/public/...` URL is
@@ -269,8 +268,8 @@ function stuckTimeoutMsForDuration(durationSeconds: number | null | undefined): 
 }
 
 function providerStartHandoffTimeoutMs(durationSeconds: number | null | undefined): number {
-  // With async create, a job can legitimately sit in pending while a slow local
-  // router or provider accepts the request. Fail the handoff before the final
+  // With async create, a job can legitimately sit in pending while a slow
+  // provider accepts the request. Fail the handoff before the final
   // stuck-timeout, but never at the old 60s synchronous-start threshold.
   return Math.min(stuckTimeoutMsForDuration(durationSeconds) - 60_000, 10 * 60_000);
 }
@@ -279,11 +278,6 @@ function providerStartClaimStaleSeconds(
   providerKey: ProviderKey | string | null | undefined,
   durationSeconds: number | null | undefined,
 ): number {
-  if (providerKey === "local") {
-    const raw = Number(Deno.env.get("LOCAL_VIDEO_ROUTER_TIMEOUT_MS"));
-    const localTimeoutMs = Number.isFinite(raw) && raw > 0 ? Math.round(raw) : 300_000;
-    return Math.ceil(Math.max(localTimeoutMs + 60_000, 180_000) / 1000);
-  }
   return Math.ceil(Math.min(providerStartHandoffTimeoutMs(durationSeconds), 120_000) / 1000);
 }
 
@@ -728,7 +722,7 @@ export const jobOrchestratorGateway = {
             !terminalFailedReason &&
             (detail.status === "processing" || detail.status === "pending") &&
             !detail.provider_job_id &&
-            (detail.provider_key === "wan" || detail.provider_key === "flow" || detail.provider_key === "local") &&
+            (detail.provider_key === "wan" || detail.provider_key === "flow") &&
             detail.model_key
           ) {
             try {
@@ -926,19 +920,6 @@ export const jobOrchestratorGateway = {
           // chaining a Veo extension call inside the adapter (~15s total).
           // No up-front rejection needed — the adapter handles the chain.
 
-          // Preflight: for local models, verify the router is configured BEFORE
-          // creating a job + debiting credits, so a misconfiguration never
-          // leaves a broken Pending job behind.
-          if (providerKey === "local") {
-            const localStatus = await aiGateway.localVideoStatus(false);
-            if (localStatus.status === "not_configured") {
-              await writeApiRequestLog(svc, { ...ctx, userId: auth.userId, statusCode: 503, latencyMs: Date.now() - ctx.startedAt, errorCode: "LOCAL_NOT_CONFIGURED" });
-              return errorResponse("LOCAL_NOT_CONFIGURED", localStatus.message, 503, ctx.requestId);
-            }
-          }
-
-
-
           // Cross-domain call via external-api-adapter contract.
           // Pass duration + lastFrame so cost is accurate and Veo tier is
           // chosen correctly (Fast unless last-frame interpolation needed).
@@ -948,8 +929,7 @@ export const jobOrchestratorGateway = {
             hasReferenceImages: referenceImageUrls.length > 0,
           });
 
-          // Convert USD cost to credits (1 credit = $0.01). Local models are
-          // allowed to cost 0 because they run on the RTX box, not a cloud API.
+          // Convert USD cost to credits (1 credit = $0.01).
           const costCredits = Math.max(0, Math.ceil(route.estimatedCost * 100));
 
           // Atomic: duplicate-guard + quota check + balance debit + create pending job.
@@ -1031,8 +1011,7 @@ export const jobOrchestratorGateway = {
           // For cloud providers, the external create call is short and must be
           // durable before we answer the browser. Relying only on waitUntil is
           // best-effort in edge runtimes and is what leaves user-visible Pending
-          // cards with no provider_job_id. Local routers can be long-running, so
-          // they keep the background/self-healing path.
+          // cards with no provider_job_id.
           const providerStartInline = route.providerKey === "flow" || route.providerKey === "wan";
           const providerStartDispatched = await dispatchProviderStartIfClaimed(svc, providerStartParams, {
             inline: providerStartInline,

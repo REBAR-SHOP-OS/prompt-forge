@@ -8,8 +8,6 @@ interface ModelCost {
 export const CLOUD_MODEL_COSTS_USD: Readonly<Record<string, ModelCost>> = Object.freeze({
   "veo-3.1-fast-generate-preview": { perSecondUsd: 0.10 },
   "veo-3.1-generate-preview": { perSecondUsd: 0.40 },
-  "veo-3.1-lite-generate-preview": { perSecondUsd: 0.10 },
-  "wan-video-1": { flatUsd: 0.15 },
   "wan2.7-i2v-2026-04-25": { flatUsd: 0.15 },
   "wan2.7-t2v-2026-04-25": { flatUsd: 0.15 },
 });
@@ -17,10 +15,8 @@ export const CLOUD_MODEL_COSTS_USD: Readonly<Record<string, ModelCost>> = Object
 const FLOW_MODELS = new Set([
   "veo-3.1-fast-generate-preview",
   "veo-3.1-generate-preview",
-  "veo-3.1-lite-generate-preview",
 ]);
 const WAN_MODELS = new Set([
-  "wan-video-1",
   "wan2.7-i2v-2026-04-25",
   "wan2.7-t2v-2026-04-25",
 ]);

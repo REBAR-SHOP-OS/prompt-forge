@@ -1,5 +1,5 @@
 // External API Adapter — frontend-side shared types (mirror of backend contract).
-type ProviderKey = "flow" | "wan" | "local";
+type ProviderKey = "flow" | "wan";
 
 export interface RoutePreviewInput {
   providerKey: ProviderKey;

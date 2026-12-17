@@ -18,7 +18,13 @@ const BACKGROUND_HYDRATION_BACKOFF_MS = [2_000, 5_000, 15_000] as const;
 
 const CONFLICT_NOTICE = "Library changes need review. Your local work was not overwritten.";
 const SAVED_LIBRARY_NOTICE = "Using your saved library. Sync will continue in the background.";
-const OFFLINE_NOTICE = "Using your saved library. Sync will retry when your connection returns.";
+// Deliberately cause-neutral: an unresolved hydration is not necessarily a
+// connection problem (a persistent failure — e.g. an oversized library state
+// over the sync budget — looks identical from here), so the notice must not
+// blame the connection. It promises background retries, and the gate now
+// actually arms a timer retry below so the promise is true even when the
+// browser never fires an "online" event.
+const OFFLINE_NOTICE = "Using your saved library. Sync hit a problem — it will keep retrying in the background.";
 
 function waitForRetry(delayMs: number, signal: AbortSignal): Promise<boolean> {
   return new Promise((resolve) => {
@@ -68,7 +74,15 @@ export default function LibrarySyncGate({ children }: { children: ReactNode }) {
     const controller = new AbortController();
     let stopSync: (() => void) | undefined;
     let removeOnlineRetry: (() => void) | undefined;
+    let retryTimer: number | undefined;
     let resolving = false;
+
+    const clearRetryTimer = () => {
+      if (retryTimer !== undefined) {
+        window.clearInterval(retryTimer);
+        retryTimer = undefined;
+      }
+    };
 
     const startBackgroundSync = () => {
       if (stopSync) return;
@@ -121,6 +135,7 @@ export default function LibrarySyncGate({ children }: { children: ReactNode }) {
 
     const settleResolved = () => {
       removeOnlineRetry?.();
+      clearRetryTimer();
       setSyncNotice(null);
       setNoticeAction("none");
       startBackgroundSync();
@@ -128,15 +143,24 @@ export default function LibrarySyncGate({ children }: { children: ReactNode }) {
 
     // Every unresolved exit keeps the saved library usable, offers an action,
     // and arms the online retry, so the notice never promises a retry that
-    // is not actually armed.
+    // is not actually armed. A non-conflict unresolved state ALSO arms a
+    // slow timer retry: the "online" event alone cannot be the retry
+    // promise, because a browser that never went offline never fires it —
+    // which is exactly how this notice used to sit on screen forever with a
+    // Retry button as the only way out. Conflicts are never auto-retried:
+    // they wait for the user's explicit resolution.
     const showUnresolved = (result: UnresolvedResult) => {
       setFailure(result.status);
       if (result.status === "conflict") {
+        clearRetryTimer();
         setSyncNotice(CONFLICT_NOTICE);
         setNoticeAction("resolve");
       } else {
         setSyncNotice(OFFLINE_NOTICE);
         setNoticeAction("retry");
+        if (retryTimer === undefined) {
+          retryTimer = window.setInterval(() => { void attemptResolution(); }, 30_000);
+        }
       }
       armOnlineRetry();
     };
@@ -216,6 +240,7 @@ export default function LibrarySyncGate({ children }: { children: ReactNode }) {
       controller.abort();
       stopSync?.();
       removeOnlineRetry?.();
+      clearRetryTimer();
     };
   }, [retryNonce, userId]);
 
@@ -254,7 +279,7 @@ export default function LibrarySyncGate({ children }: { children: ReactNode }) {
     <>
       {syncNotice ? (
         <div
-          className="fixed bottom-3 right-3 z-50 max-w-sm rounded-md border border-border bg-background/95 px-3 py-2 text-xs text-muted-foreground shadow-sm"
+          className="fixed inset-x-3 top-20 z-50 rounded-md border border-border bg-background/95 px-3 py-2 text-xs text-muted-foreground shadow-sm sm:inset-x-auto sm:bottom-3 sm:right-3 sm:top-auto sm:max-w-sm"
           role="status"
         >
           {syncNotice}
