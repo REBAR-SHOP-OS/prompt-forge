@@ -19,14 +19,10 @@ function findModel(id: string): ModelMeta {
 // ---- getAvailableModels ------------------------------------------------------
 
 describe('getAvailableModels', () => {
-  it('hides local models when local router is not reachable', () => {
-    const models = getAvailableModels({ localRouterReachable: false })
-    expect(models.every((m) => !m.requiresLocalRouter)).toBe(true)
-  })
-
-  it('shows local models when router is reachable', () => {
-    const models = getAvailableModels({ localRouterReachable: true })
-    expect(models.some((m) => m.requiresLocalRouter)).toBe(true)
+  it('registry carries cloud providers only (local-router models removed)', () => {
+    const models = getAvailableModels()
+    expect(models.length).toBeGreaterThan(0)
+    expect(models.every((m) => m.providerKey === 'wan' || m.providerKey === 'flow')).toBe(true)
   })
 
   it('excludes failed model ids', () => {
@@ -59,7 +55,7 @@ describe('getAvailableModels', () => {
   })
 
   it('never returns duplicate model ids', () => {
-    const models = getAvailableModels({ localRouterReachable: true })
+    const models = getAvailableModels()
     const ids = models.map((m) => m.id)
     expect(new Set(ids).size).toBe(ids.length)
   })

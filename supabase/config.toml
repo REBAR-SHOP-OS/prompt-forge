@@ -36,8 +36,5 @@ verify_jwt = true
 [functions.video-analyze]
 verify_jwt = true
 
-[functions.local-llm-plan-video]
-verify_jwt = true
-
 [functions.mcp]
 verify_jwt = true

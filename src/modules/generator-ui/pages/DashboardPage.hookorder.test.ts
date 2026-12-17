@@ -4,25 +4,18 @@ import { describe, it, expect } from 'vitest'
 // and is portable across Node versions (no CJS-default-export TDZ in jsdom).
 import source from './DashboardPage.tsx?raw'
 
-// Regression for: "Cannot access 'Q' before initialization" production crash.
-// The minified prod bundle exposes a TDZ error when const [localStatus] = useState(...)
-// is declared AFTER const pickerModels = useMemo(..., [localStatus?.status]).
-// The dep array is evaluated eagerly by useMemo(); reading a const before its
-// declaration throws in native-const bundles (modern browsers) even though
-// dev builds (transpiled to var) silently treat it as undefined.
+// History: this block guarded a production TDZ crash ("Cannot access 'Q'
+// before initialization") caused by pickerModels' useMemo dep array reading
+// const [localStatus] before its declaration. The local video router surface
+// (localStatus state + probe) was removed in Dec 2026, so pickerModels no
+// longer depends on any later-declared state and the hazard is gone. This
+// test now pins the removal: no localStatus state may come back, and
+// pickerModels must stay dependency-free of it.
 describe('DashboardPage hook declaration order', () => {
-  it('declares localStatus before pickerModels to avoid TDZ crash in production', () => {
-    const lines = source.split('\n')
-    const localStatusLine = lines.findIndex((l) =>
-      l.includes('const [localStatus, setLocalStatus] = useState'),
-    )
-    const pickerModelsLine = lines.findIndex((l) =>
-      l.includes('const pickerModels = useMemo'),
-    )
-
-    expect(localStatusLine).toBeGreaterThan(-1)
-    expect(pickerModelsLine).toBeGreaterThan(-1)
-    expect(localStatusLine).toBeLessThan(pickerModelsLine)
+  it('has no localStatus state and pickerModels does not depend on it', () => {
+    expect(source).not.toContain('const [localStatus, setLocalStatus] = useState')
+    expect(source).not.toContain('localStatus?.status')
+    expect(source).toContain('const pickerModels = useMemo')
   })
 })
 

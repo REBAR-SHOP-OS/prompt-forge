@@ -143,7 +143,6 @@ import { jobOrchestratorGateway } from '@/modules/job-orchestrator/gateway'
 import { videoLibraryGateway } from '@/modules/video-library/gateway'
 import type { VideoSummary } from '@/modules/video-library/contract'
 import { generatorUiGateway } from '@/modules/generator-ui/gateway'
-import { externalApiAdapterGateway, type LocalVideoStatusResult } from '@/modules/external-api-adapter/gateway'
 import { mergeVideoUrls, MergeCancelledError, type TransitionId, type TransitionSpec } from '@/modules/generator-ui/lib/mergeVideos'
 import { TRANSITION_LABEL, DEFAULT_TRANSITION_DURATION, transitionSpecFor, applyTransitionToAll } from '@/modules/generator-ui/lib/transitions'
 import { mergeVideoUrlsWebCodecs, canEncodeWithWebCodecs, WebCodecsUnsupportedError } from '@/modules/generator-ui/lib/mergeVideosWebCodecs'
@@ -471,39 +470,6 @@ function audioUrlLoads(url: string, timeoutMs = 12_000): Promise<boolean> {
 
 
 
-type LocalPlannerModelChoice = {
-  id: string
-  label: string
-  description: string
-}
-
-const LOCAL_PLANNER_MODEL_CHOICES: LocalPlannerModelChoice[] = [
-  {
-    id: 'gpt-oss:20b',
-    label: 'gpt-oss:20b',
-    description: 'Fast general-purpose local planner.',
-  },
-  {
-    id: 'qwen3.5:27b',
-    label: 'qwen3.5:27b',
-    description: 'Stronger instruction following for video prompts.',
-  },
-  {
-    id: 'qwen3:14b',
-    label: 'qwen3:14b',
-    description: 'Lighter local planner for quick rewrites.',
-  },
-  {
-    id: 'qwen3.6:32b',
-    label: 'qwen3.6:32b',
-    description: 'Best larger local option for prompt quality.',
-  },
-  {
-    id: 'gemma4:27b',
-    label: 'gemma4:27b',
-    description: 'Alternative high-quality local planner.',
-  },
-]
 
 
 // Mirrors backend pricing in supabase/functions/_shared/modules/external-api-adapter/service.ts.
@@ -537,7 +503,6 @@ function estimateGenerationCost(
   }
 
   else if (model.model === 'flow-video-1-pro') perClipUsd = 0.40 * billedSec
-  else if (model.providerKey === 'local') perClipUsd = 0
   else perClipUsd = 0.15 // wan (fixed per clip)
   const usd = perClipUsd * clips
   const credits = Math.round(usd * 100)
@@ -605,10 +570,10 @@ function failCompletedWithoutVideo(job: JobDetail): JobDetail {
 }
 
 // A job needs more polling when it isn't terminal, OR when it reports
-// "completed" but hasn't yet delivered its video asset. The latter happens with
-// synchronous local models (Wan 2.1 / LTX): createJob returns "completed" but
-// the seeded card has video: null, so we must fetch the full detail to get the
-// rendered clip URL.
+// "completed" but hasn't yet delivered its video asset. The latter happens
+// with synchronous models: createJob returns "completed" but the seeded card
+// has video: null, so we must fetch the full detail to get the rendered clip
+// URL.
 function isJobAwaitingResolution(job: JobDetail) {
   if (!isTerminalStatus(job.status)) return true
   return job.status === 'completed' && !job.video?.storage_path && !completedWithoutVideoTimedOut(job)
@@ -703,14 +668,6 @@ function isMissingJobError(error: unknown): boolean {
 
 function isExpectedBillingError(error: unknown): boolean {
   return error instanceof ApiError && (error.status === 402 || error.code === 'INSUFFICIENT_CREDITS')
-}
-
-function isExpectedLocalRouterError(error: unknown): boolean {
-  return error instanceof ApiError && (
-    error.code === 'LOCAL_ENDPOINT_NOT_FOUND' ||
-    error.code === 'LOCAL_UNREACHABLE' ||
-    error.code === 'LOCAL_NOT_CONFIGURED'
-  )
 }
 
 function generationStartErrorMessage(error: unknown, fallback: string): string {
@@ -2982,7 +2939,7 @@ export default function DashboardPage() {
     stampJobDraft(id, did)
     markActiveJob(id)
   }
-  // Synchronous local models (Wan 2.1 / LTX) return status "completed" straight
+  // Synchronous models return status "completed" straight
   // from createJob, but the seeded card has video: null. Fetch the full detail
   // immediately so the preview shows the rendered clip without waiting for the
   // polling loop (or a page reload). Failures are harmless — polling will retry.
@@ -4001,24 +3958,7 @@ export default function DashboardPage() {
   const [isPromptMenuOpen, setIsPromptMenuOpen] = useState(false)
   const [isModelMenuOpen, setIsModelMenuOpen] = useState(false)
   const [selectedModelId, setSelectedModelId] = useState<string>(DEFAULT_MODEL_ID)
-  const [localPlannerModel, setLocalPlannerModel] = useState<string>(() => {
-    if (typeof window === 'undefined') return 'gpt-oss:20b'
-    try {
-      const raw = window.localStorage.getItem('ui:local-video-planner-model')?.trim()
-      return LOCAL_PLANNER_MODEL_CHOICES.some((choice) => choice.id === raw) ? raw! : 'gpt-oss:20b'
-    } catch {
-      return 'gpt-oss:20b'
-    }
-  })
-  // Must be declared before pickerModels: the dep array [localStatus?.status] is evaluated
-  // eagerly by useMemo(); reading a const in TDZ crashes the minified production bundle.
-  const [localStatus, setLocalStatus] = useState<LocalVideoStatusResult | null>(null)
-  const [localStatusLoading, setLocalStatusLoading] = useState(false)
-
-  const pickerModels = useMemo(
-    () => getAvailableModels({ localRouterReachable: localStatus?.status === 'configured' }),
-    [localStatus?.status],
-  )
+  const pickerModels = useMemo(() => getAvailableModels(), [])
 
   const selectedModel = useMemo<ModelMeta>(() => {
     const needed: 't2v' | 'i2v' = isTextToVideo ? 't2v' : 'i2v'
@@ -4030,7 +3970,7 @@ export default function DashboardPage() {
   }, [selectedModelId, isTextToVideo, pickerModels])
 
   // When the user switches between Text-to-Video and Image-to-Video, keep
-  // the selected provider family (Wan / local / Flow) by swapping to the
+  // the selected provider family (Wan / Flow) by swapping to the
   // counterpart model that supports the new mode.
   useEffect(() => {
     const current = pickerModels.find((m) => m.id === selectedModelId)
@@ -4043,34 +3983,6 @@ export default function DashboardPage() {
     }
   }, [generationMode, pickerModels, selectedModelId])
 
-  useEffect(() => {
-    if (typeof window === 'undefined') return
-    try {
-      window.localStorage.setItem('ui:local-video-planner-model', localPlannerModel)
-    } catch {
-      /* ignore */
-    }
-  }, [localPlannerModel])
-
-
-
-  // Local video router config/health status — only checked while a local model
-  // is selected, so cloud-only users never trigger the probe.
-  useEffect(() => {
-    if (selectedModel?.providerKey !== 'local') {
-      setLocalStatus(null)
-      return
-    }
-    let cancelled = false
-    setLocalStatusLoading(true)
-    externalApiAdapterGateway
-      .localVideoStatus(true)
-      .then((res) => { if (!cancelled) setLocalStatus(res) })
-      .catch(() => { if (!cancelled) setLocalStatus(null) })
-      .finally(() => { if (!cancelled) setLocalStatusLoading(false) })
-    return () => { cancelled = true }
-  }, [selectedModel?.providerKey, selectedModel?.model])
-
   async function rewriteVideoPrompt(params: {
     prompt: string
     imageUrls: string[]
@@ -4080,7 +3992,7 @@ export default function DashboardPage() {
     styleHints?: string
   }): Promise<string> {
     // Source text for planning: fall back to narrator script / style hints when
-    // the prompt box is empty so the local planner never gets an empty prompt.
+    // the prompt box is empty so the planner never gets an empty prompt.
     const effectivePrompt = (
       params.prompt?.trim() ||
       params.narratorScript?.trim() ||
@@ -4094,25 +4006,6 @@ export default function DashboardPage() {
       mode: params.mode,
       ...(params.mode === 'narrated' ? { narratorScript: params.narratorScript ?? '' } : {}),
       styleHints: params.styleHints ?? '',
-    }
-
-    if (selectedModel?.providerKey === 'local') {
-      if (effectivePrompt.length < 3) {
-        throw new Error('Add a prompt, narration, or style before planning the local video.')
-      }
-      const { data, error } = await supabase.functions.invoke('local-llm-plan-video', {
-        body: {
-          ...body,
-          model: localPlannerModel,
-          videoModel: selectedModel.model,
-          durationSeconds: params.duration,
-          aspectRatio,
-        },
-      })
-      if (error) throw error
-      const planned = (data as { plannedPrompt?: string } | null)?.plannedPrompt?.trim()
-      if (!planned) throw new Error('Could not plan the local video prompt.')
-      return planned
     }
 
     const { data, error } = await supabase.functions.invoke('enhance-prompt', { body })
@@ -4137,18 +4030,6 @@ export default function DashboardPage() {
     }),
     [selectedModel, durationSeconds, readyEndFrame?.url, projectReferenceUrls],
   )
-
-  // Local RTX models only support 5/10/15s clips — clamp if a longer duration
-  // was selected before switching to a local model.
-  useEffect(() => {
-    if (selectedModel?.providerKey === 'local' && durationSeconds > 15) {
-      setDurationSeconds(15)
-    }
-  }, [selectedModel?.providerKey, durationSeconds])
-
-
-
-
 
   const runEnhancePrompt = async (request: PromptOptimizationRequest) => {
     if (isEnhancingPrompt || isSubmitting) return
@@ -7246,7 +7127,7 @@ export default function DashboardPage() {
       setPromptText('')
       setUploadedFiles([])
     } catch (error) {
-      if (!isExpectedBillingError(error) && !isExpectedLocalRouterError(error)) console.error('handleSubmit failed', error)
+      if (!isExpectedBillingError(error)) console.error('handleSubmit failed', error)
       if (error instanceof ApiError && error.code === 'TIMEOUT') {
         try {
           const summaries = await jobOrchestratorGateway.listMyJobs(20)
@@ -8339,7 +8220,7 @@ export default function DashboardPage() {
    */
   async function regenerateCard(
     job: JobDetail,
-    override?: { providerKey?: 'wan' | 'flow' | 'local'; requestedModel?: string; prompt?: string },
+    override?: { providerKey?: 'wan' | 'flow'; requestedModel?: string; prompt?: string },
   ) {
     if (regeneratingIds.has(job.id)) return
 
@@ -8353,7 +8234,7 @@ export default function DashboardPage() {
     // provider from the Regenerate menu). Otherwise resolve from the card,
     // falling back to currently selected model.
     const providerKey = override?.providerKey
-      ?? (job.provider_key as 'wan' | 'flow' | 'local' | null)
+      ?? (job.provider_key as 'wan' | 'flow' | null)
       ?? selectedModel?.providerKey
     const requestedModel = override?.requestedModel ?? job.model_key ?? selectedModel?.model
     if (!providerKey) {
@@ -13023,18 +12904,14 @@ export default function DashboardPage() {
           <div role="radiogroup" aria-label="Clip duration" className="inline-flex rounded-full border border-border bg-muted/60 p-1 text-xs font-semibold">
             {([5, 10, 15, 30, 45, 135] as const).map((sec) => {
               const active = durationSeconds === sec
-              // Local RTX models (Wan 2.1 / LTX) only support 5/10/15s clips.
-              const disabled = selectedModel?.providerKey === 'local' && sec > 15
               return (
                 <button
                   key={sec}
                   type="button"
                   role="radio"
                   aria-checked={active}
-                  disabled={disabled}
-                  title={disabled ? 'Local models support up to 15s clips' : undefined}
                   onClick={() => setDurationSeconds(sec)}
-                  className={`rounded-full px-3 py-1.5 transition ${active ? 'bg-foreground text-background' : 'text-muted-foreground hover:text-foreground/90'} ${disabled ? 'cursor-not-allowed opacity-30' : ''}`}
+                  className={`rounded-full px-3 py-1.5 transition ${active ? 'bg-foreground text-background' : 'text-muted-foreground hover:text-foreground/90'}`}
                 >
                   {sec}s
                 </button>
@@ -13290,54 +13167,6 @@ export default function DashboardPage() {
                     </button>
                   )
                 })}
-                {selectedModel?.providerKey === 'local' && (
-                  <div
-                    className={`mt-1 rounded-lg border px-3 py-2 text-xs leading-5 ${
-                      localStatusLoading
-                        ? 'border-border bg-accent/30 text-muted-foreground'
-                        : localStatus?.status === 'configured'
-                          ? 'border-emerald-500/30 bg-emerald-500/10 text-action-emerald'
-                          : 'border-accent-warm/30 bg-accent-warm/10 text-accent-warm'
-                    }`}
-                  >
-                    {localStatusLoading
-                      ? 'Checking local video router…'
-                      : localStatus?.status === 'configured'
-                        ? 'Local video router: connected.'
-                        : localStatus?.message ?? 'Local video router is not configured. Add LOCAL_VIDEO_ROUTER_URL or choose a cloud model.'}
-                  </div>
-                )}
-                {selectedModel?.providerKey === 'local' && (
-                  <div className="mt-2 rounded-lg border border-border bg-accent/30 p-2">
-                    <div className="px-1 pb-2 text-[10px] font-semibold uppercase tracking-[0.18em] text-muted-foreground">
-                      Local prompt planner
-                    </div>
-                    <div className="grid gap-2">
-                      {LOCAL_PLANNER_MODEL_CHOICES.map((choice) => {
-                        const active = choice.id === localPlannerModel
-                        return (
-                          <button
-                            key={choice.id}
-                            type="button"
-                            onClick={() => setLocalPlannerModel(choice.id)}
-                            className={`flex w-full items-start gap-3 rounded-lg px-3 py-2 text-left transition hover:bg-accent/50 ${
-                              active ? 'bg-accent/50' : ''
-                            }`}
-                          >
-                            <span className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-full border border-border bg-muted/60 text-[10px] font-bold text-foreground/90">
-                              {active ? '•' : '·'}
-                            </span>
-                            <span className="min-w-0 flex-1">
-                              <span className="block text-sm font-semibold text-foreground">{choice.label}</span>
-                              <span className="block text-xs leading-5 text-muted-foreground">{choice.description}</span>
-                            </span>
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </div>
-                )}
-
               </PopoverContent>
             </Popover>
 

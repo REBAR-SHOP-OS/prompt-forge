@@ -56,28 +56,3 @@ export class ReferenceStartBlockedError extends Error {
   }
 }
 
-/**
- * Local-router create fallback loop. EVERY real POST attempt is wrapped in
- * guardedProviderStart, so access is re-checked immediately before each call
- * (a revocation between a 404 fallback and the next endpoint stops the loop
- * with no further provider call). Returns the authoritative response, or null
- * when every endpoint 404'd.
- */
-export async function runGuardedCreateAttempts(
-  input: Pick<GenerationStartInput, "referenceImageUrls" | "revalidateReferences">,
-  urls: readonly string[],
-  post: (url: string, init: RequestInit) => Promise<Response>,
-  init: RequestInit,
-  onFallback?: (from: string, to: string) => void,
-): Promise<Response | null> {
-  for (let i = 0; i < urls.length; i++) {
-    const candidate = await guardedProviderStart(input, urls[i], init, post);
-    if (candidate.status === 404 && i < urls.length - 1) {
-      onFallback?.(urls[i], urls[i + 1]);
-      await candidate.body?.cancel().catch(() => {});
-      continue;
-    }
-    return candidate;
-  }
-  return null;
-}
