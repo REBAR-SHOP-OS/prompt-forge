@@ -241,7 +241,7 @@ describe("LibrarySyncGate", () => {
     fireEvent.click(screen.getByRole("button", { name: "Keep my work" }));
     await act(async () => {});
 
-    expect(screen.getByRole("status")).toHaveTextContent("connection returns");
+    expect(screen.getByRole("status")).toHaveTextContent("keep retrying in the background");
     expect(screen.getByRole("button", { name: "Retry sync" })).toBeInTheDocument();
     expect(addListener).toHaveBeenCalledWith("online", expect.any(Function));
     expect(mocks.startSync).not.toHaveBeenCalled();
@@ -343,13 +343,35 @@ describe("LibrarySyncGate", () => {
 
     expect(screen.getByText("Dashboard")).toBeInTheDocument();
     expect(mocks.startSync).not.toHaveBeenCalled();
-    expect(screen.getByRole("status")).toHaveTextContent("connection returns");
+    expect(screen.getByRole("status")).toHaveTextContent("keep retrying in the background");
     expect(screen.getByRole("button", { name: "Retry sync" })).toBeInTheDocument();
 
     mocks.hydrate.mockResolvedValue(ok);
     window.dispatchEvent(new Event("online"));
     await act(async () => {});
 
+    expect(mocks.startSync).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("keeps retrying on a timer after background retries are exhausted, without an online event", async () => {
+    mocks.hasCache.mockReturnValue(true);
+    mocks.hydrate.mockResolvedValue(failed);
+    render(<LibrarySyncGate><div>Dashboard</div></LibrarySyncGate>);
+
+    // Exhaust the initial + background backoff attempts; the notice is up
+    // and no "online" event ever fires (the browser was never offline).
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    expect(mocks.startSync).not.toHaveBeenCalled();
+    const callsBeforeTimer = mocks.hydrate.mock.calls.length;
+
+    // The armed timer retry fires on its own and recovers once the backend
+    // answers again — the notice clears and background sync starts.
+    mocks.hydrate.mockResolvedValue(ok);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+
+    expect(mocks.hydrate.mock.calls.length).toBeGreaterThan(callsBeforeTimer);
     expect(mocks.startSync).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
