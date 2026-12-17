@@ -1470,6 +1470,9 @@ export default function DashboardPage() {
   // Sub-category within the Films tab: finalized merged films vs raw draft clips.
   const [filmsCategory, setFilmsCategory] = useState<'final' | 'drafts'>('drafts')
   const [archiveJobs, setArchiveJobs] = useState<JobSummary[]>([])
+  // True when the jobs page came back full at the server cap — counts are
+  // then lower bounds and render with a "+" (see loadArchive).
+  const [archiveJobsCapped, setArchiveJobsCapped] = useState(false)
   const [archiveVideos, setArchiveVideos] = useState<VideoSummary[]>([])
   const [archiveImages, setArchiveImages] = useState<UserImageItem[]>([])
   const [archiveProductImages, setArchiveProductImages] = useState<UserImageItem[]>([])
@@ -1644,7 +1647,13 @@ export default function DashboardPage() {
     setArchiveLoading(true)
     try {
       const [jobs, videos, imagesRes, audioRes] = await Promise.all([
-        jobOrchestratorGateway.listMyJobs(200, true).catch(() => [] as JobSummary[]),
+        // Ask for the server's maximum page (500): the Storage counts are
+        // presented as totals ("All films — everything you've created"), so
+        // a smaller page silently turned the count into a lie at the cap
+        // (200 jobs read as exactly "200 drafts" forever). When the page
+        // still comes back full, the counts render with a "+" so a truncated
+        // total is never presented as exact.
+        jobOrchestratorGateway.listMyJobs(500, true).catch(() => [] as JobSummary[]),
         videoLibraryGateway.listMyVideos(200, true).catch(() => [] as VideoSummary[]),
         userId
           ? supabase
@@ -1668,6 +1677,7 @@ export default function DashboardPage() {
         loadProductFolders(),
       ])
       setArchiveJobs(jobs)
+      setArchiveJobsCapped(jobs.length >= 500)
       setArchiveVideos(videos)
       const allImages = ((imagesRes as { data?: UserImageItem[] }).data ?? []) as UserImageItem[]
       const signedImages = await signUserImageRows(allImages)
@@ -9696,7 +9706,7 @@ export default function DashboardPage() {
                 </DialogTitle>
                 <span className="grid h-6 min-w-6 place-items-center rounded-full border border-border px-2 text-xs font-semibold text-foreground/80">
                   {archiveTab === 'films'
-                    ? archiveJobs.length + finalizedItems.length
+                    ? archiveJobs.length + finalizedItems.length + (archiveJobsCapped ? '+' : '')
                     : archiveTab === 'images'
                       ? archiveImages.length
                       : archiveTab === 'products'
@@ -9728,7 +9738,7 @@ export default function DashboardPage() {
               >
                 <Clapperboard className="h-3.5 w-3.5" aria-hidden="true" />
                 Films
-                <span className="ml-1 rounded-full bg-surface-2 px-1.5 text-[10px] tabular-nums">{archiveJobs.length + finalizedItems.length}</span>
+                <span className="ml-1 rounded-full bg-surface-2 px-1.5 text-[10px] tabular-nums">{archiveJobs.length + finalizedItems.length}{archiveJobsCapped ? '+' : ''}</span>
               </button>
               <button
                 type="button"
@@ -10423,12 +10433,12 @@ export default function DashboardPage() {
               for (const v of archiveVideos) {
                 if (!videoByJob.has(v.job_id)) videoByJob.set(v.job_id, v)
               }
-              const draftCount = archiveJobs.length
+              const draftCount = archiveJobs.length + (archiveJobsCapped ? '+' : '')
               const finalCount = finalizedItems.length
               const entries: (JobSummary | JobDetail)[] = (
                 filmsCategory === 'final' ? [...finalizedItems] : [...archiveJobs]
               ).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
-              const subTab = (cat: 'final' | 'drafts', label: string, count: number) => (
+              const subTab = (cat: 'final' | 'drafts', label: string, count: number | string) => (
                 <button
                   type="button"
                   onClick={() => setFilmsCategory(cat)}
@@ -10446,7 +10456,7 @@ export default function DashboardPage() {
                 <div className="space-y-4">
                   <div className="inline-flex items-center gap-1 rounded-lg border border-border bg-accent/30 p-1">
                     {subTab('final', 'Final Videos', finalCount)}
-                    {subTab('drafts', 'Drafts', draftCount)}
+                    {subTab('drafts', 'Draft clips', draftCount)}
                   </div>
                   {(() => {
 
@@ -12803,7 +12813,7 @@ export default function DashboardPage() {
 
                 <section className="grid gap-3">
                   <div className="flex items-center gap-2">
-                    <h3 className="text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">Drafts</h3>
+                    <h3 className="text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">Draft projects</h3>
                     <span className="grid h-5 min-w-5 place-items-center rounded-full border border-border px-1.5 text-[10px] font-semibold text-foreground/80">
                       {draftItems.length}
                     </span>
