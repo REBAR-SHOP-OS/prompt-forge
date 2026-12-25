@@ -148,7 +148,15 @@ function trackedDoc(userId: string, doc: LibraryDoc): LibraryDoc {
 function snapshotLocal(userId: string, storage: LibraryStorage): LibraryDoc {
   const doc: LibraryDoc = {};
   for (const key of trackedKeysFor(userId)) {
-    const raw = storage.getItem(key);
+    // Blocked/quota-broken storage can throw on read in some browser
+    // profiles. A throw degrades that key to "no cache"; it must never
+    // propagate and wedge the sync gate.
+    let raw: string | null;
+    try {
+      raw = storage.getItem(key);
+    } catch {
+      continue;
+    }
     if (raw == null) continue;
     const compacted = compactSerializedLibraryValue(raw);
     doc[key] = compacted.value;
@@ -378,8 +386,20 @@ export function createLibraryStateSync(
     const row = readResult.value;
     if (!row) return { status: "success", row: null };
 
-    const prepared = prepareForSync(trackedDoc(userId, row.state ?? {}), operation);
-    if (!prepared) return { status: "error" };
+    const tracked = trackedDoc(userId, row.state ?? {});
+    let prepared = prepareForSync(tracked, operation);
+    if (!prepared) {
+      // Preparation failed purely on size: the server row is still over the
+      // budget after compaction (compaction only ever drops cacheable keys,
+      // so durable data cannot shrink it further). Returning an error here
+      // would lock every device out forever, so the READ path falls back to
+      // the tracked-filtered, compacted document without the budget gate and
+      // the dashboard can open and adopt it locally. Pushes and resolutions
+      // stay fail-closed on the budget; only reads are relaxed. The CAS
+      // write-back below keeps its semantics: a compaction-changed document
+      // is still persisted through CAS before any caller uses it.
+      prepared = compactLibraryDocument(tracked);
+    }
     let version = row.version ?? 0;
     if (prepared.changed) {
       const saved = await backend.updateIfVersion(
@@ -812,20 +832,45 @@ export function hasUsableLocalLibraryCache(
 ): boolean {
   const target = storage ?? (typeof window !== "undefined" ? window.localStorage : null);
   if (!userId || !target) return false;
-  const compactedLocal = snapshotLocal(userId, target);
-  for (const key of trackedKeysFor(userId)) {
-    const raw = compactedLocal[key];
-    if (raw == null || raw.length === 0) continue;
-    try {
-      JSON.parse(raw);
-      return true;
-    } catch {
-      if (key.startsWith("active-draft-id:") || key.startsWith("selected-project:")) {
+  // A throwing storage (quota/blocked in some browser profiles) degrades to
+  // "no usable cache"; the check itself must never throw into the gate.
+  try {
+    const compactedLocal = snapshotLocal(userId, target);
+    for (const key of trackedKeysFor(userId)) {
+      const raw = compactedLocal[key];
+      if (raw == null || raw.length === 0) continue;
+      try {
+        JSON.parse(raw);
         return true;
+      } catch {
+        if (key.startsWith("active-draft-id:") || key.startsWith("selected-project:")) {
+          return true;
+        }
       }
     }
+    return false;
+  } catch {
+    return false;
   }
-  return false;
+}
+
+// Recovery for a wedged device: removes ONLY this user's tracked library
+// keys plus the device-local baseline and diverged markers, so the next
+// hydration reloads the server copy onto a clean cache. The server is never
+// touched by this action. Returns true only when every removal verifies.
+export function resetLocalLibraryCache(
+  userId: string,
+  storage?: LibraryStorage,
+): boolean {
+  const target = storage ?? (typeof window !== "undefined" ? window.localStorage : null);
+  if (!userId || !target) return false;
+  const keys = [...trackedKeysFor(userId), baselineKey(userId), divergedKey(userId)];
+  try {
+    for (const key of keys) target.removeItem(key);
+    return keys.every((key) => target.getItem(key) == null);
+  } catch {
+    return false;
+  }
 }
 
 type SupabasePublicConfig = { supabaseUrl: string; supabaseKey: string };

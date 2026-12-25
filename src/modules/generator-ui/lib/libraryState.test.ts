@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   createLibraryStateSync,
+  hasUsableLocalLibraryCache,
   mergeLibraryDocs,
+  resetLocalLibraryCache,
   sendLibraryKeepaliveRequest,
   type LibraryBackendResult,
   type LibraryDoc,
@@ -20,6 +22,12 @@ class MemoryStorage {
   getItem(key: string) { return this.values.get(key) ?? null; }
   setItem(key: string, value: string) { this.values.set(key, value); }
   removeItem(key: string) { this.values.delete(key); }
+}
+
+class ThrowingGetStorage extends MemoryStorage {
+  getItem(): string {
+    throw new DOMException("storage blocked", "SecurityError");
+  }
 }
 
 class QuotaStorage extends MemoryStorage {
@@ -782,6 +790,71 @@ describe("library state synchronization", () => {
 
     await expect(hydration).resolves.toEqual({ status: "error" });
     expect(storage.getItem(approvedKey)).toBe('["local"]');
+  });
+});
+
+describe("library cache recovery", () => {
+  it("degrades to no cache when storage throws on read", () => {
+    const storage = new ThrowingGetStorage();
+
+    expect(() => hasUsableLocalLibraryCache(userId, storage)).not.toThrow();
+    expect(hasUsableLocalLibraryCache(userId, storage)).toBe(false);
+  });
+
+  it("hydrates an over-budget server row while a push of over-budget local state still fails closed", async () => {
+    const bigValue = "x".repeat(MAX_LIBRARY_STATE_BYTES + 1);
+    const backend = new VersionedBackend({
+      state: { [approvedKey]: bigValue },
+      version: 2,
+    });
+    const storage = new MemoryStorage();
+    const sync = createLibraryStateSync(backend, storage);
+
+    // The read path opens the dashboard on the compacted server document
+    // even though it remains over budget; compaction changed nothing, so no
+    // CAS write-back happens.
+    await expect(sync.hydrate(userId)).resolves.toEqual({ status: "success" });
+    expect(storage.getItem(approvedKey)).toBe(bigValue);
+    expect(backend.updateCount).toBe(0);
+    expect(backend.row?.version).toBe(2);
+
+    // Pushes stay fail-closed: the over-budget local document never writes.
+    storage.setItem(draftKey, "y".repeat(MAX_LIBRARY_STATE_BYTES + 1));
+    await expect(sync.push(userId)).resolves.toEqual({ status: "error" });
+    expect(backend.updateCount).toBe(0);
+    expect(backend.row?.version).toBe(2);
+  });
+
+  it("resetLocalLibraryCache removes only this user's tracked, baseline and diverged keys", () => {
+    const storage = new MemoryStorage();
+    const otherApprovedKey = "approved-videos:user-2";
+    storage.setItem(approvedKey, '["mine"]');
+    storage.setItem(draftKey, '["mine-draft"]');
+    storage.setItem(`library-baseline:${userId}`, '{"state":{},"version":1}');
+    storage.setItem(`library-diverged:${userId}`, '["key"]');
+    storage.setItem(otherApprovedKey, '["other-user"]');
+    storage.setItem("library-baseline:user-2", '{"state":{},"version":3}');
+    storage.setItem(coverDurationsKey, '{"merged-a":8}');
+
+    expect(resetLocalLibraryCache(userId, storage)).toBe(true);
+
+    expect(storage.getItem(approvedKey)).toBeNull();
+    expect(storage.getItem(draftKey)).toBeNull();
+    expect(storage.getItem(`library-baseline:${userId}`)).toBeNull();
+    expect(storage.getItem(`library-diverged:${userId}`)).toBeNull();
+    // Other users' keys and device-only keys are untouched.
+    expect(storage.getItem(otherApprovedKey)).toBe('["other-user"]');
+    expect(storage.getItem("library-baseline:user-2")).toBe('{"state":{},"version":3}');
+    expect(storage.getItem(coverDurationsKey)).toBe('{"merged-a":8}');
+  });
+
+  it("resetLocalLibraryCache reports failure when removal cannot be verified", () => {
+    const storage = new MemoryStorage();
+    storage.setItem(approvedKey, '["stuck"]');
+    storage.removeItem = () => {};
+
+    expect(resetLocalLibraryCache(userId, storage)).toBe(false);
+    expect(storage.getItem(approvedKey)).toBe('["stuck"]');
   });
 });
 
