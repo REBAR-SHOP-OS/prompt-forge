@@ -71,6 +71,26 @@ export function moveCoverBetweenScopes(
   return { ...rest, [toScopeKey]: cover }
 }
 
+/** Copy a cover to another scope, keeping the source scope's cover (duplicate-to-edit, Audit #8). */
+export function copyCoverBetweenScopes(
+  covers: CoverMap,
+  fromScopeKey: string | null,
+  toScopeKey: string | null,
+): CoverMap {
+  if (!fromScopeKey || !toScopeKey || fromScopeKey === toScopeKey || !covers[fromScopeKey]) return covers
+  return { ...covers, [toScopeKey]: covers[fromScopeKey] }
+}
+
+/** Copy the matching cover duration with its cover, keeping the source scope's duration. */
+export function copyCoverDurationBetweenScopes(
+  durations: CoverDurationMap,
+  fromScopeKey: string | null,
+  toScopeKey: string | null,
+): CoverDurationMap {
+  if (!fromScopeKey || !toScopeKey || fromScopeKey === toScopeKey || !(fromScopeKey in durations)) return durations
+  return { ...durations, [toScopeKey]: durations[fromScopeKey] }
+}
+
 /** Move the matching cover duration with its cover. */
 export function moveCoverDurationBetweenScopes(
   durations: CoverDurationMap,
